@@ -15,30 +15,43 @@ const PRESET_SIZES = [
     { name: '8x10 in', w: 8, h: 10 },
 ];
 
+const buildFormData = (order) => ({
+    customer_id: order.customer_id || '',
+    assigned_to: order.assigned_to || '',
+    order_date: order.order_date
+        ? (typeof order.order_date === 'string' ? order.order_date.split('T')[0] : order.order_date)
+        : '',
+    status: order.status || 'pending',
+    order_total: order.order_total || 0,
+    payment_status: order.payment_status || 'unpaid',
+    payments: Array.isArray(order.payments) && order.payments.length > 0
+        ? order.payments.map((p, idx) => ({
+            id: p.id,
+            _key: p.id || `init-${idx}`,
+            payment_mode: p.payment_mode,
+            amount: p.amount,
+            reference_number: p.reference_number || '',
+            payment_date: p.payment_date
+                ? (typeof p.payment_date === 'string' ? p.payment_date.split('T')[0] : p.payment_date)
+                : new Date().toISOString().split('T')[0],
+        }))
+        : [],
+    order_notes: order.order_notes || '',
+    items: Array.isArray(order.items) && order.items.length > 0
+        ? order.items.map((i, idx) => ({
+            ...i,
+            _key: i.id || `init-${idx}`,
+            width: i.width || '',
+            height: i.height || '',
+            description: i.description || '',
+            sync_inventory: false,
+        }))
+        : [{ _key: 'init-0', id: null, service_id: '', description: '', quantity: 1, unit_price: 0, width: '', height: '', sync_inventory: false }],
+});
+
 export default function Edit({ auth, order, customers, employees, services, payment_modes, flash }) {
     const [deletingKeys, setDeletingKeys] = useState([]);
-    const { data, setData, put, processing, errors } = useForm({
-        customer_id: order.customer_id || '',
-        assigned_to: order.assigned_to || '',
-        order_date: order.order_date ? (typeof order.order_date === 'string' ? order.order_date.split('T')[0] : order.order_date) : '',
-        status: order.status || 'pending',
-        order_total: order.order_total || 0,
-        payment_status: order.payment_status || 'unpaid',
-        payments: order.payments?.length > 0 
-            ? order.payments.map(p => ({
-                id: p.id,
-                _key: p.id || `init-${Date.now()}-${Math.random()}`,
-                payment_mode: p.payment_mode,
-                amount: p.amount,
-                reference_number: p.reference_number || '',
-                payment_date: p.payment_date ? p.payment_date.split('T')[0] : new Date().toISOString().split('T')[0]
-            }))
-            : [],
-        order_notes: order.order_notes || '',
-        items: order.items.length > 0 
-            ? order.items.map((i, idx) => ({...i, _key: i.id || `init-${idx}`, width: i.width || '', height: i.height || '', sync_inventory: false})) 
-            : [{ _key: 'init-0', id: null, service_id: '', description: '', quantity: 1, unit_price: 0, width: '', height: '', sync_inventory: false }]
-    });
+    const { data, setData, put, processing, errors } = useForm(buildFormData(order));
 
     const [showQuickCustomer, setShowQuickCustomer] = useState(false);
     const [quickCust, setQuickCust] = useState({ name: '', phone: '' });
@@ -82,7 +95,7 @@ export default function Edit({ auth, order, customers, employees, services, paym
     };
 
     const addItem = () => {
-        setData('items', [...data.items, { _key: `new-${Date.now()}`, id: null, service_id: '', description: '', quantity: 1, unit_price: 0, width: '', height: '' }]);
+        setData('items', [...data.items, { _key: `new-${Date.now()}`, id: null, service_id: '', description: '', quantity: 1, unit_price: 0, width: '', height: '', sync_inventory: false }]);
     };
 
     const removeItem = (index) => {
@@ -149,9 +162,18 @@ export default function Edit({ auth, order, customers, employees, services, paym
         }
         put(route('orders.update', order.id), {
             replace: true,
-            onSuccess: () => {
+            onSuccess: (page) => {
                 sessionStorage.setItem('orders_need_refresh', 'true');
-                setData('items', items => items.map(i => ({ ...i, sync_inventory: false })));
+                if (page?.props?.order) {
+                    setData(buildFormData(page.props.order));
+                } else {
+                    setData((prev) => ({
+                        ...prev,
+                        items: Array.isArray(prev.items)
+                            ? prev.items.map((i) => ({ ...i, sync_inventory: false }))
+                            : [],
+                    }));
+                }
             },
         });
     };
