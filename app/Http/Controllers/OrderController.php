@@ -2,13 +2,17 @@
 
 namespace App\Http\Controllers;
 
-use App\Models\Order;
 use App\Models\Customer;
 use App\Models\Employee;
-use Illuminate\Http\Request;
-use Inertia\Inertia;
-use Illuminate\Support\Str;
+use App\Models\Order;
+use App\Models\OrderItem;
+use App\Models\Service;
+use App\Models\Setting;
 use Carbon\Carbon;
+use Illuminate\Http\Request;
+use Illuminate\Support\Str;
+use Illuminate\Validation\ValidationException;
+use Inertia\Inertia;
 
 class OrderController extends Controller
 {
@@ -48,16 +52,17 @@ class OrderController extends Controller
                 break;
         }
 
-        $query = Order::with(['customer', 'employee', 'payments']);
+        $query = Order::with(['customer', 'employee', 'payments'])
+            ->withSum('items as item_discounts_total', 'discount_amount');
 
         if ($startDate && $endDate) {
             $query->where(function ($q) use ($startDate, $endDate) {
                 $q->whereBetween('order_date', [$startDate, $endDate])
-                  ->orWhere(function ($sub) use ($startDate, $endDate) {
-                      $sub->whereNull('order_date')
-                          ->whereDate('created_at', '>=', $startDate)
-                          ->whereDate('created_at', '<=', $endDate);
-                  });
+                    ->orWhere(function ($sub) use ($startDate, $endDate) {
+                        $sub->whereNull('order_date')
+                            ->whereDate('created_at', '>=', $startDate)
+                            ->whereDate('created_at', '<=', $endDate);
+                    });
             });
         }
 
@@ -75,55 +80,29 @@ class OrderController extends Controller
 
     public function create()
     {
-        $settings = \App\Models\Setting::where('key', 'payment_modes')->first();
-        $paymentModes = $settings ? json_decode($settings->value, true) : [['name'=>'Cash','initial_amount'=>0], ['name'=>'GCash','initial_amount'=>0], ['name'=>'Bank Transfer','initial_amount'=>0]];
-        $paymentModeNames = array_map(function($mode) { return is_array($mode) && isset($mode['name']) ? $mode['name'] : (is_string($mode) ? $mode : 'Unknown'); }, $paymentModes);
+        $settings = Setting::where('key', 'payment_modes')->first();
+        $paymentModes = $settings ? json_decode($settings->value, true) : [['name' => 'Cash', 'initial_amount' => 0], ['name' => 'GCash', 'initial_amount' => 0], ['name' => 'Bank Transfer', 'initial_amount' => 0]];
+        $paymentModeNames = array_map(function ($mode) {
+            return is_array($mode) && isset($mode['name']) ? $mode['name'] : (is_string($mode) ? $mode : 'Unknown');
+        }, $paymentModes);
 
         return Inertia::render('Orders/Create', [
             'customers' => Customer::orderBy('name')->get(),
             'employees' => Employee::orderBy('name')->get(),
-            'services' => \App\Models\Service::all(),
+            'services' => Service::all(),
             'payment_modes' => $paymentModeNames,
         ]);
     }
 
     public function store(Request $request)
     {
-        $validated = $request->validate([
-            'customer_id' => 'required|exists:customers,id',
-            'assigned_to' => 'nullable|exists:employees,id',
-            'order_date' => 'nullable|date',
-            'status' => [
-                'required',
-                'string',
-                function ($attribute, $value, $fail) use ($request) {
-                    if ($value === 'completed' && $request->input('payment_status') !== 'paid') {
-                        $fail('The Status cannot be "COMPLETED" if the order is not Fully Paid.');
-                    }
-                },
-            ],
-            'order_total' => 'nullable|numeric|min:0',
-            'payment_status' => 'required|string',
-            'payments' => 'nullable|array',
-            'payments.*.payment_mode' => 'required_with:payments|string',
-            'payments.*.amount' => 'required_with:payments|numeric|min:0',
-            'payments.*.reference_number' => 'nullable|string',
-            'payments.*.payment_date' => 'nullable|date',
-            'order_notes' => 'nullable|string',
-            'items' => 'required|array|min:1',
-            'items.*.service_id' => 'nullable|exists:services,id',
-            'items.*.description' => 'nullable|string|max:255',
-            'items.*.quantity' => 'required|numeric|min:0.1',
-            'items.*.unit_price' => 'required|numeric|min:0',
-            'items.*.width' => 'nullable|numeric|min:0',
-            'items.*.height' => 'nullable|numeric|min:0',
-            'items.*.sync_inventory' => 'nullable|boolean',
-        ]);
+        $validated = $this->validateOrderRequest($request);
+        $pricing = $this->calculateOrderPricing($validated);
 
-        $validated['order_number'] = 'ORD-' . strtoupper(Str::random(8));
+        $validated['order_number'] = 'ORD-'.strtoupper(Str::random(8));
 
         $paymentAmount = 0;
-        if (!empty($validated['payments'])) {
+        if (! empty($validated['payments'])) {
             foreach ($validated['payments'] as $p) {
                 $paymentAmount += $p['amount'];
             }
@@ -132,11 +111,11 @@ class OrderController extends Controller
         $isFullyPaid = ($validated['payment_status'] === 'paid');
 
         if ($isFullyPaid) {
-            $orderTotal = (float) ($validated['order_total'] ?? 0);
+            $orderTotal = $pricing['order_total'];
             if ($paymentAmount < $orderTotal) {
-                $missing = $orderTotal - $paymentAmount;
-                $defaultMode = !empty($validated['payments'][0]['payment_mode']) 
-                    ? $validated['payments'][0]['payment_mode'] 
+                $missing = round($orderTotal - $paymentAmount, 2);
+                $defaultMode = ! empty($validated['payments'][0]['payment_mode'])
+                    ? $validated['payments'][0]['payment_mode']
                     : 'Cash';
                 $validated['payments'][] = [
                     'payment_mode' => $defaultMode,
@@ -154,14 +133,17 @@ class OrderController extends Controller
             'assigned_to' => $validated['assigned_to'] ?? null,
             'order_date' => $validated['order_date'] ?? now()->toDateString(),
             'status' => $validated['status'],
-            'order_total' => $validated['order_total'],
+            'order_total' => $pricing['order_total'],
+            'discount_type' => $pricing['discount_type'],
+            'discount_value' => $pricing['discount_value'],
+            'discount_amount' => $pricing['discount_amount'],
             'payment_status' => $validated['payment_status'],
             'payment_amount' => $paymentAmount,
             'fully_paid_at' => $isFullyPaid ? now() : null,
             'order_notes' => $validated['order_notes'] ?? null,
         ]);
 
-        if (!empty($validated['payments'])) {
+        if (! empty($validated['payments'])) {
             foreach ($validated['payments'] as $p) {
                 $order->payments()->create([
                     'payment_mode' => $p['payment_mode'],
@@ -172,7 +154,8 @@ class OrderController extends Controller
             }
         }
 
-        foreach ($validated['items'] as $item) {
+        foreach ($validated['items'] as $idx => $item) {
+            $itemPricing = $pricing['items'][$idx];
             $order->items()->create([
                 'service_id' => $item['service_id'] ?? null,
                 'description' => $item['description'] ?? '',
@@ -180,7 +163,10 @@ class OrderController extends Controller
                 'width' => $item['width'] ?? null,
                 'height' => $item['height'] ?? null,
                 'unit_price' => $item['unit_price'],
-                'total_price' => ($item['width'] ?? 1) * ($item['height'] ?? 1) * $item['quantity'] * $item['unit_price']
+                'discount_type' => $itemPricing['discount_type'],
+                'discount_value' => $itemPricing['discount_value'],
+                'discount_amount' => $itemPricing['discount_amount'],
+                'total_price' => $itemPricing['total_price'],
             ]);
         }
 
@@ -193,56 +179,28 @@ class OrderController extends Controller
 
     public function edit(Order $order)
     {
-        $settings = \App\Models\Setting::where('key', 'payment_modes')->first();
-        $paymentModes = $settings ? json_decode($settings->value, true) : [['name'=>'Cash','initial_amount'=>0], ['name'=>'GCash','initial_amount'=>0], ['name'=>'Bank Transfer','initial_amount'=>0]];
-        $paymentModeNames = array_map(function($mode) { return is_array($mode) && isset($mode['name']) ? $mode['name'] : (is_string($mode) ? $mode : 'Unknown'); }, $paymentModes);
+        $settings = Setting::where('key', 'payment_modes')->first();
+        $paymentModes = $settings ? json_decode($settings->value, true) : [['name' => 'Cash', 'initial_amount' => 0], ['name' => 'GCash', 'initial_amount' => 0], ['name' => 'Bank Transfer', 'initial_amount' => 0]];
+        $paymentModeNames = array_map(function ($mode) {
+            return is_array($mode) && isset($mode['name']) ? $mode['name'] : (is_string($mode) ? $mode : 'Unknown');
+        }, $paymentModes);
 
         return Inertia::render('Orders/Edit', [
             'order' => $order->load(['items', 'invoice', 'payments']),
             'customers' => Customer::orderBy('name')->get(),
             'employees' => Employee::orderBy('name')->get(),
-            'services' => \App\Models\Service::withTrashed()->get(),
+            'services' => Service::withTrashed()->get(),
             'payment_modes' => $paymentModeNames,
         ]);
     }
 
     public function update(Request $request, Order $order)
     {
-        $validated = $request->validate([
-            'customer_id' => 'required|exists:customers,id',
-            'assigned_to' => 'nullable|exists:employees,id',
-            'order_date' => 'nullable|date',
-            'status' => [
-                'required',
-                'string',
-                function ($attribute, $value, $fail) use ($request) {
-                    if ($value === 'completed' && $request->input('payment_status') !== 'paid') {
-                        $fail('The Status cannot be "COMPLETED" if the order is not Fully Paid.');
-                    }
-                },
-            ],
-            'order_total' => 'nullable|numeric|min:0',
-            'payment_status' => 'required|string',
-            'payments' => 'nullable|array',
-            'payments.*.id' => 'nullable|exists:order_payments,id',
-            'payments.*.payment_mode' => 'required_with:payments|string',
-            'payments.*.amount' => 'required_with:payments|numeric|min:0',
-            'payments.*.reference_number' => 'nullable|string',
-            'payments.*.payment_date' => 'nullable|date',
-            'order_notes' => 'nullable|string',
-            'items' => 'required|array|min:1',
-            'items.*.id' => 'nullable|exists:order_items,id',
-            'items.*.service_id' => 'nullable|exists:services,id',
-            'items.*.description' => 'nullable|string|max:255',
-            'items.*.quantity' => 'required|numeric|min:0.1',
-            'items.*.unit_price' => 'required|numeric|min:0',
-            'items.*.width' => 'nullable|numeric|min:0',
-            'items.*.height' => 'nullable|numeric|min:0',
-            'items.*.sync_inventory' => 'nullable|boolean',
-        ]);
+        $validated = $this->validateOrderRequest($request, true);
+        $pricing = $this->calculateOrderPricing($validated);
 
         $paymentAmount = 0;
-        if (!empty($validated['payments'])) {
+        if (! empty($validated['payments'])) {
             foreach ($validated['payments'] as $p) {
                 $paymentAmount += $p['amount'];
             }
@@ -251,11 +209,11 @@ class OrderController extends Controller
         $isFullyPaid = ($validated['payment_status'] === 'paid');
 
         if ($isFullyPaid) {
-            $orderTotal = (float) ($validated['order_total'] ?? 0);
+            $orderTotal = $pricing['order_total'];
             if ($paymentAmount < $orderTotal) {
-                $missing = $orderTotal - $paymentAmount;
-                $defaultMode = !empty($validated['payments'][0]['payment_mode']) 
-                    ? $validated['payments'][0]['payment_mode'] 
+                $missing = round($orderTotal - $paymentAmount, 2);
+                $defaultMode = ! empty($validated['payments'][0]['payment_mode'])
+                    ? $validated['payments'][0]['payment_mode']
                     : 'Cash';
                 $validated['payments'][] = [
                     'payment_mode' => $defaultMode,
@@ -273,7 +231,10 @@ class OrderController extends Controller
             'assigned_to' => $validated['assigned_to'] ?? null,
             'order_date' => $validated['order_date'] ?? ($order->order_date ?? now()->toDateString()),
             'status' => $validated['status'],
-            'order_total' => $validated['order_total'],
+            'order_total' => $pricing['order_total'],
+            'discount_type' => $pricing['discount_type'],
+            'discount_value' => $pricing['discount_value'],
+            'discount_amount' => $pricing['discount_amount'],
             'payment_status' => $validated['payment_status'],
             'payment_amount' => $paymentAmount,
             'fully_paid_at' => $fullyPaidAt,
@@ -284,7 +245,7 @@ class OrderController extends Controller
         $currentPaymentIds = collect($validated['payments'] ?? [])->pluck('id')->filter()->toArray();
         $order->payments()->whereNotIn('id', $currentPaymentIds)->delete();
 
-        if (!empty($validated['payments'])) {
+        if (! empty($validated['payments'])) {
             foreach ($validated['payments'] as $p) {
                 $order->payments()->updateOrCreate(
                     ['id' => $p['id'] ?? null],
@@ -307,9 +268,10 @@ class OrderController extends Controller
         }
 
         $syncItemIds = [];
-        foreach ($validated['items'] as $item) {
-            $existingItem = !empty($item['id']) ? $order->items()->find($item['id']) : null;
-            $isNew = !$existingItem;
+        foreach ($validated['items'] as $idx => $item) {
+            $itemPricing = $pricing['items'][$idx];
+            $existingItem = ! empty($item['id']) ? $order->items()->find($item['id']) : null;
+            $isNew = ! $existingItem;
             $specsChanged = $existingItem && (
                 (int) ($existingItem->service_id ?? 0) !== (int) ($item['service_id'] ?? 0) ||
                 (float) $existingItem->quantity !== (float) $item['quantity'] ||
@@ -326,24 +288,168 @@ class OrderController extends Controller
                     'width' => $item['width'] ?? null,
                     'height' => $item['height'] ?? null,
                     'unit_price' => $item['unit_price'],
-                    'total_price' => ($item['width'] ?? 1) * ($item['height'] ?? 1) * $item['quantity'] * $item['unit_price']
+                    'discount_type' => $itemPricing['discount_type'],
+                    'discount_value' => $itemPricing['discount_value'],
+                    'discount_amount' => $itemPricing['discount_amount'],
+                    'total_price' => $itemPricing['total_price'],
                 ]
             );
 
-            if (!empty($item['sync_inventory']) || $isNew || ($specsChanged && $existingItem->inventory_deductions !== null)) {
+            if (! empty($item['sync_inventory']) || $isNew || ($specsChanged && $existingItem->inventory_deductions !== null)) {
                 $syncItemIds[] = $savedItem->id;
             }
         }
 
         $order->syncInventory($syncItemIds);
 
+        $invoice = $order->invoice;
+        if ($invoice) {
+            $taxRate = (float) ($invoice->tax_rate ?? 0);
+            $taxableBase = max(0.0, round($pricing['items_subtotal'] - $pricing['discount_amount'], 2));
+            $taxAmount = round($taxableBase * ($taxRate / 100), 2);
+            $invoice->update([
+                'subtotal' => $pricing['items_subtotal'],
+                'discount_amount' => $pricing['discount_amount'],
+                'tax_amount' => $taxAmount,
+                'total_amount' => round($taxableBase + $taxAmount, 2),
+            ]);
+        }
+
         return redirect()->route('orders.edit', $order->id)->with('success', 'Order updated successfully.');
+    }
+
+    /**
+     * Validate incoming order creation or update payload.
+     */
+    private function validateOrderRequest(Request $request, bool $isUpdate = false): array
+    {
+        $rules = [
+            'customer_id' => 'required|exists:customers,id',
+            'assigned_to' => 'nullable|exists:employees,id',
+            'order_date' => 'nullable|date',
+            'status' => [
+                'required',
+                'string',
+                function ($attribute, $value, $fail) use ($request) {
+                    if ($value === 'completed' && $request->input('payment_status') !== 'paid') {
+                        $fail('The Status cannot be "COMPLETED" if the order is not Fully Paid.');
+                    }
+                },
+            ],
+            'order_total' => 'nullable|numeric|min:0',
+            'discount_type' => 'nullable|in:fixed,percent',
+            'discount_value' => [
+                'nullable',
+                'numeric',
+                'min:0',
+                function ($attribute, $value, $fail) use ($request) {
+                    if (($request->input('discount_type') ?: 'fixed') === 'percent' && (float) $value > 100) {
+                        $fail('Order percentage discount cannot exceed 100%.');
+                    }
+                },
+            ],
+            'payment_status' => 'required|string',
+            'payments' => 'nullable|array',
+            'payments.*.payment_mode' => 'required_with:payments|string',
+            'payments.*.amount' => 'required_with:payments|numeric|min:0',
+            'payments.*.reference_number' => 'nullable|string',
+            'payments.*.payment_date' => 'nullable|date',
+            'order_notes' => 'nullable|string',
+            'items' => 'required|array|min:1',
+            'items.*.service_id' => 'nullable|exists:services,id',
+            'items.*.description' => 'nullable|string|max:255',
+            'items.*.quantity' => 'required|numeric|min:0.1',
+            'items.*.unit_price' => 'required|numeric|min:0',
+            'items.*.discount_type' => 'nullable|in:fixed,percent',
+            'items.*.discount_value' => [
+                'nullable',
+                'numeric',
+                'min:0',
+                function ($attribute, $value, $fail) use ($request) {
+                    if (preg_match('/^items\.(\d+)\.discount_value$/', $attribute, $matches)) {
+                        $idx = $matches[1];
+                        $itemType = $request->input("items.{$idx}.discount_type") ?: 'fixed';
+                        if ($itemType === 'percent' && (float) $value > 100) {
+                            $fail('Item percentage discount cannot exceed 100%.');
+                        }
+                    }
+                },
+            ],
+            'items.*.width' => 'nullable|numeric|min:0',
+            'items.*.height' => 'nullable|numeric|min:0',
+            'items.*.sync_inventory' => 'nullable|boolean',
+        ];
+
+        if ($isUpdate) {
+            $rules['payments.*.id'] = 'nullable|exists:order_payments,id';
+            $rules['items.*.id'] = 'nullable|exists:order_items,id';
+        }
+
+        return $request->validate($rules);
+    }
+
+    /**
+     * Compute authoritative item and order pricing and enforce discount bounds.
+     */
+    private function calculateOrderPricing(array $validated): array
+    {
+        $computedItems = [];
+        $itemsSubtotal = 0.0;
+        $errors = [];
+
+        foreach ($validated['items'] as $idx => $item) {
+            $itemDiscountType = ! empty($item['discount_type']) ? (string) $item['discount_type'] : 'fixed';
+            $itemDiscountValue = (float) ($item['discount_value'] ?? 0);
+            $width = isset($item['width']) && $item['width'] !== '' ? (float) $item['width'] : null;
+            $height = isset($item['height']) && $item['height'] !== '' ? (float) $item['height'] : null;
+
+            $pricing = OrderItem::calculatePricing(
+                (float) $item['quantity'],
+                (float) $item['unit_price'],
+                $width,
+                $height,
+                $itemDiscountType,
+                $itemDiscountValue
+            );
+
+            if ($itemDiscountType === 'fixed' && round($itemDiscountValue, 2) > $pricing['gross_total']) {
+                $errors["items.{$idx}.discount_value"] = 'Item discount cannot exceed the item subtotal (₱'.number_format($pricing['gross_total'], 2, '.', '').').';
+            }
+
+            $computedItems[$idx] = $pricing;
+            $itemsSubtotal += $pricing['total_price'];
+        }
+
+        $itemsSubtotal = round($itemsSubtotal, 2);
+        $orderDiscountType = ! empty($validated['discount_type']) ? (string) $validated['discount_type'] : 'fixed';
+        $orderDiscountValue = (float) ($validated['discount_value'] ?? 0);
+
+        if ($orderDiscountType === 'fixed' && round($orderDiscountValue, 2) > $itemsSubtotal) {
+            $errors['discount_value'] = 'Order discount cannot exceed the items subtotal (₱'.number_format($itemsSubtotal, 2, '.', '').').';
+        }
+
+        if (! empty($errors)) {
+            throw ValidationException::withMessages($errors);
+        }
+
+        $orderDiscountAmount = Order::calculateDiscountAmount($itemsSubtotal, $orderDiscountType, $orderDiscountValue);
+        $orderTotal = round(max(0.0, $itemsSubtotal - $orderDiscountAmount), 2);
+
+        return [
+            'items' => $computedItems,
+            'items_subtotal' => $itemsSubtotal,
+            'discount_type' => $orderDiscountType,
+            'discount_value' => round($orderDiscountValue, 2),
+            'discount_amount' => $orderDiscountAmount,
+            'order_total' => $orderTotal,
+        ];
     }
 
     public function destroy(Order $order)
     {
         $order->restoreInventory();
         $order->delete();
+
         return redirect()->back(fallback: route('orders.index'))->with('success', 'Order deleted successfully.');
     }
 }

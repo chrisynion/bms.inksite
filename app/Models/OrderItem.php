@@ -12,12 +12,42 @@ class OrderItem extends Model
         'inventory_deductions' => 'array',
     ];
 
-    public function order() {
+    public function order()
+    {
         return $this->belongsTo(Order::class);
     }
-    
-    public function service() {
+
+    public function service()
+    {
         return $this->belongsTo(Service::class)->withTrashed();
+    }
+
+    /**
+     * Calculate gross, discount, and net totals for a single order line item.
+     */
+    public static function calculatePricing(
+        float $quantity,
+        float $unitPrice,
+        ?float $width = null,
+        ?float $height = null,
+        string $discountType = 'fixed',
+        float $discountValue = 0.0
+    ): array {
+        $w = ($width !== null && $width > 0) ? (float) $width : 1.0;
+        $h = ($height !== null && $height > 0) ? (float) $height : 1.0;
+        $grossTotal = round($w * $h * $quantity * $unitPrice, 2);
+        $normalizedType = in_array($discountType, Order::DISCOUNT_TYPES, true) ? $discountType : 'fixed';
+        $normalizedValue = round(max(0.0, $discountValue), 2);
+        $discountAmount = Order::calculateDiscountAmount($grossTotal, $normalizedType, $normalizedValue);
+        $totalPrice = round(max(0.0, $grossTotal - $discountAmount), 2);
+
+        return [
+            'gross_total' => $grossTotal,
+            'discount_type' => $normalizedType,
+            'discount_value' => $normalizedValue,
+            'discount_amount' => $discountAmount,
+            'total_price' => $totalPrice,
+        ];
     }
 
     /**
@@ -26,7 +56,7 @@ class OrderItem extends Model
     public function restoreInventory(): void
     {
         $previousDeductions = $this->inventory_deductions ?? [];
-        if (!empty($previousDeductions)) {
+        if (! empty($previousDeductions)) {
             $itemsById = InventoryItem::whereIn('id', array_keys($previousDeductions))
                 ->get()
                 ->keyBy('id');
@@ -68,7 +98,7 @@ class OrderItem extends Model
             }
         }
 
-        if (!empty($newDeductions)) {
+        if (! empty($newDeductions)) {
             $itemsById = InventoryItem::whereIn('id', array_keys($newDeductions))
                 ->get()
                 ->keyBy('id');

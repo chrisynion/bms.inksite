@@ -68,6 +68,14 @@ export default function Show({ auth, invoice }) {
                                                 Size: {parseFloat(item.width)}" x {parseFloat(item.height)}"
                                             </div>
                                         )}
+                                        {parseFloat(item.discount_amount || 0) > 0 && (
+                                            <div className="text-xs text-emerald-600 dark:text-emerald-400 mt-0.5 font-medium">
+                                                Discount: -₱{parseFloat(item.discount_amount).toFixed(2)}
+                                                {item.discount_type === 'percent' && parseFloat(item.discount_value || 0) > 0
+                                                    ? ` (${parseFloat(item.discount_value)}%)`
+                                                    : ''}
+                                            </div>
+                                        )}
                                     </td>
                                     <td className="px-4 py-3 text-sm text-gray-900 dark:text-gray-200 text-right">{item.quantity}</td>
                                     <td className="px-4 py-3 text-sm text-gray-900 dark:text-gray-200 text-right">₱{parseFloat(item.unit_price).toFixed(2)}</td>
@@ -88,8 +96,10 @@ export default function Show({ auth, invoice }) {
                                 <span>Tax ({invoice.tax_rate}%):</span>
                                 <span>₱{parseFloat(invoice.tax_amount).toFixed(2)}</span>
                             </div>}
-                            {invoice.discount_amount > 0 && <div className="flex justify-between text-sm text-gray-600 dark:text-gray-400">
-                                <span>Discount:</span>
+                            {invoice.discount_amount > 0 && <div className="flex justify-between text-sm text-emerald-600 dark:text-emerald-400 font-medium">
+                                <span>
+                                    Discount{order.discount_type === 'percent' && parseFloat(order.discount_value || 0) > 0 ? ` (${parseFloat(order.discount_value)}%)` : ''}:
+                                </span>
                                 <span>-₱{parseFloat(invoice.discount_amount).toFixed(2)}</span>
                             </div>}
                             <div className="flex justify-between text-lg font-bold text-gray-900 dark:text-white pt-2 border-t dark:border-gray-700">

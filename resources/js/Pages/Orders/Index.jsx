@@ -233,6 +233,7 @@ export default function Index({ auth, orders, filters }) {
                                     ) : (
                                         orders.map((item) => {
                                             const modes = getPaymentModes(item);
+                                            const totalDiscount = parseFloat(item.discount_amount || 0) + parseFloat(item.item_discounts_total || 0);
                                             return (
                                                 <tr key={item.id} className="hover:bg-[#053a8078] transition-colors duration-200">
                                                     <td className="px-6 py-4 whitespace-nowrap font-medium text-blue-600 dark:text-blue-400">
@@ -313,7 +314,12 @@ export default function Index({ auth, orders, filters }) {
                                                         )}
                                                     </td>
                                                     <td className="px-6 py-4 whitespace-nowrap text-sm font-bold text-gray-900 dark:text-white">
-                                                        ₱{parseFloat(item.order_total).toFixed(2)}
+                                                        <div>₱{parseFloat(item.order_total).toFixed(2)}</div>
+                                                        {totalDiscount > 0 && (
+                                                            <div className="text-[11px] font-medium text-emerald-600 dark:text-emerald-400">
+                                                                Disc: -₱{totalDiscount.toFixed(2)}
+                                                            </div>
+                                                        )}
                                                     </td>
                                                     <td className="px-6 py-4 whitespace-nowrap text-sm font-medium text-right flex justify-end gap-3">
                                                         <Link href={route('orders.edit', item.id)} className="text-indigo-600 hover:text-indigo-900 dark:text-indigo-400 dark:hover:text-indigo-300 transition">Edit / View</Link>

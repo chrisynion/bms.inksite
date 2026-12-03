@@ -4,6 +4,7 @@ import { useEffect, useState } from 'react';
 import { router } from '@inertiajs/react';
 import axios from 'axios';
 import SearchableSelect from '@/Components/SearchableSelect';
+import { calculateItemPricing, calculateOrderPricing } from '@/utils/orderPricing';
 
 const PRESET_SIZES = [
     { name: 'Custom', w: '', h: '' },
@@ -24,10 +25,12 @@ export default function Create({ auth, customers, employees, services, payment_m
         order_date: new Date().toISOString().split('T')[0],
         status: 'pending',
         order_total: 0,
+        discount_type: 'fixed',
+        discount_value: '',
         payment_status: 'unpaid',
         payments: [],
         order_notes: '',
-        items: [{ _key: 'init-0', service_id: '', description: '', quantity: 1, unit_price: 0, width: '', height: '' }]
+        items: [{ _key: 'init-0', service_id: '', description: '', quantity: 1, unit_price: 0, discount_type: 'fixed', discount_value: '', width: '', height: '' }]
     });
 
     const [showQuickCustomer, setShowQuickCustomer] = useState(false);
@@ -61,18 +64,18 @@ export default function Create({ auth, customers, employees, services, payment_m
         }
     };
 
-    const calculateTotal = (items) => {
-        return items.reduce((sum, item) => {
-            const w = parseFloat(item.width) || 1;
-            const h = parseFloat(item.height) || 1;
-            const q = parseFloat(item.quantity) || 0;
-            const p = parseFloat(item.unit_price) || 0;
-            return sum + (w * h * q * p);
-        }, 0).toFixed(2);
+    const syncPaidPayment = (payments, paymentStatus, newTotal) => {
+        if (paymentStatus === 'paid' && payments.length === 1) {
+            return [{ ...payments[0], amount: newTotal }];
+        }
+        return payments;
     };
 
     const addItem = () => {
-        setData('items', [...data.items, { _key: `new-${Date.now()}`, service_id: '', description: '', quantity: 1, unit_price: 0, width: '', height: '' }]);
+        setData('items', [
+            ...data.items,
+            { _key: `new-${Date.now()}`, service_id: '', description: '', quantity: 1, unit_price: 0, discount_type: 'fixed', discount_value: '', width: '', height: '' },
+        ]);
     };
 
     const removeItem = (index) => {
@@ -80,57 +83,81 @@ export default function Create({ auth, customers, employees, services, payment_m
         if (deletingKeys.includes(itemKey)) return;
 
         setDeletingKeys(prev => [...prev, itemKey]);
-        
+
         setTimeout(() => {
-            const newItems = [...data.items];
-            const actualIndex = newItems.findIndex(item => item._key === itemKey);
-            if (actualIndex > -1) {
-                newItems.splice(actualIndex, 1);
-                const newTotal = calculateTotal(newItems);
-                setData(d => {
-                    let newPayments = d.payments;
-                    if (d.payment_status === 'paid' && d.payments.length === 1) {
-                        newPayments = [{ ...d.payments[0], amount: newTotal }];
-                    }
-                    return { 
-                        ...d, 
-                        items: newItems, 
-                        order_total: newTotal,
-                        payments: newPayments,
-                    };
-                });
-            }
+            setData(d => {
+                const actualIndex = d.items.findIndex(item => item._key === itemKey);
+                if (actualIndex === -1) return d;
+
+                const newItems = d.items.filter((_, idx) => idx !== actualIndex);
+                const nextPricing = calculateOrderPricing(newItems, d.discount_type, d.discount_value);
+                const newTotal = nextPricing.orderTotal.toFixed(2);
+
+                return {
+                    ...d,
+                    items: newItems,
+                    order_total: newTotal,
+                    payments: syncPaidPayment(d.payments, d.payment_status, newTotal),
+                };
+            });
             setDeletingKeys(prev => prev.filter(k => k !== itemKey));
         }, 500);
     };
 
     const updateItem = (index, field, value) => {
-        const newItems = [...data.items];
-        newItems[index][field] = value;
-        
-        // Auto-fill price and description when service is chosen
-        if (field === 'service_id' && value) {
-            const service = services.find(s => s.id == value);
-            if (service) {
-                newItems[index].unit_price = service.price;
-                newItems[index].description = newItems[index].description || service.name;
-            }
-        }
-        
-        const newTotal = calculateTotal(newItems);
         setData(d => {
-            let newPayments = d.payments;
-            if (d.payment_status === 'paid' && d.payments.length === 1) {
-                newPayments = [{ ...d.payments[0], amount: newTotal }];
-            }
-            return { 
-                ...d, 
-                items: newItems, 
+            const newItems = d.items.map((item, idx) => {
+                if (idx !== index) return item;
+                const updated = { ...item, [field]: value };
+
+                // Auto-fill price and description when service is chosen
+                if (field === 'service_id' && value) {
+                    const service = services.find(s => s.id == value);
+                    if (service) {
+                        updated.unit_price = service.price;
+                        updated.description = updated.description || service.name;
+                    }
+                }
+
+                return updated;
+            });
+
+            const nextPricing = calculateOrderPricing(newItems, d.discount_type, d.discount_value);
+            const newTotal = nextPricing.orderTotal.toFixed(2);
+
+            return {
+                ...d,
+                items: newItems,
                 order_total: newTotal,
-                payments: newPayments,
+                payments: syncPaidPayment(d.payments, d.payment_status, newTotal),
             };
         });
     };
+
+    const updateOrderDiscount = (field, value) => {
+        setData(d => {
+            const nextType = field === 'discount_type' ? value : d.discount_type;
+            const nextValue = field === 'discount_value' ? value : d.discount_value;
+            const nextPricing = calculateOrderPricing(d.items, nextType, nextValue);
+            const newTotal = nextPricing.orderTotal.toFixed(2);
+
+            return {
+                ...d,
+                [field]: value,
+                order_total: newTotal,
+                payments: syncPaidPayment(d.payments, d.payment_status, newTotal),
+            };
+        });
+    };
+
+    const orderPricing = calculateOrderPricing(data.items, data.discount_type, data.discount_value);
+    const orderDiscountError = errors.discount_value || errors.discount_type || (
+        orderPricing.isOrderDiscountExceeded
+            ? (orderPricing.orderDiscountType === 'percent'
+                ? 'Percentage discount cannot exceed 100%.'
+                : `Order discount exceeds items subtotal (₱${orderPricing.itemsSubtotal.toFixed(2)}); capped at ₱${orderPricing.orderDiscountAmount.toFixed(2)}.`)
+            : ''
+    );
 
     const submit = (e) => {
         e.preventDefault();
@@ -283,19 +310,122 @@ export default function Create({ auth, customers, employees, services, payment_m
                                         </div>
                                     </div>
                                 )}
-                                 <div className="flex flex-col">
-                                     <label className="block text-sm font-medium text-gray-700 dark:text-gray-300">Grand Total</label>
-                                     <div className="mt-1 block w-full py-2 px-3 bg-gray-100 rounded-md border border-transparent dark:bg-gray-700 dark:text-gray-300 text-lg font-bold">
-                                         ₱{data.order_total}
-                                     </div>
-                                     {data.payment_status === 'partial' && (
-                                         <div className="mt-2 text-sm">
-                                             <span className="text-gray-500 dark:text-gray-400">Balance Due: </span>
-                                             <span className="font-bold text-red-600 dark:text-red-400">₱{(data.order_total - data.payments.reduce((sum, p) => sum + (parseFloat(p.amount) || 0), 0)).toFixed(2)}</span>
-                                         </div>
-                                     )}
-                                     <input type="hidden" value={data.order_total} />
-                                 </div>
+                                <div className="md:col-span-3 border-t pt-4 mt-2 dark:border-gray-700 grid grid-cols-1 lg:grid-cols-2 gap-6 items-start">
+                                    {/* Order-Level Discount */}
+                                    <div className="bg-gray-50/80 dark:bg-gray-900/50 border border-gray-200 dark:border-gray-700 rounded-lg p-4 space-y-3">
+                                        <div className="flex items-center justify-between gap-2">
+                                            <label htmlFor="order-discount-value" className="block text-sm font-medium text-gray-700 dark:text-gray-300">
+                                                Order-Level Discount
+                                            </label>
+                                            {orderPricing.orderDiscountAmount > 0 && (
+                                                <span className="inline-flex items-center px-2 py-0.5 rounded-full text-xs font-semibold bg-emerald-100 text-emerald-800 dark:bg-emerald-900/50 dark:text-emerald-300">
+                                                    -₱{orderPricing.orderDiscountAmount.toFixed(2)}
+                                                </span>
+                                            )}
+                                        </div>
+                                        <div className="flex flex-col sm:flex-row gap-2 sm:items-center">
+                                            <fieldset className="inline-flex rounded-md shadow-xs border border-gray-300 dark:border-gray-600 overflow-hidden shrink-0">
+                                                <legend className="sr-only">Order discount type</legend>
+                                                <label
+                                                    className={`cursor-pointer px-3 py-2 text-xs font-semibold transition focus-within:ring-2 focus-within:ring-indigo-500 focus-within:ring-inset ${
+                                                        data.discount_type === 'fixed'
+                                                            ? 'bg-indigo-600 text-white'
+                                                            : 'bg-white dark:bg-gray-800 text-gray-700 dark:text-gray-300 hover:bg-gray-50 dark:hover:bg-gray-700'
+                                                    }`}
+                                                >
+                                                    <input
+                                                        type="radio"
+                                                        name="order_discount_type"
+                                                        value="fixed"
+                                                        checked={data.discount_type === 'fixed'}
+                                                        onChange={e => updateOrderDiscount('discount_type', e.target.value)}
+                                                        className="sr-only"
+                                                    />
+                                                    ₱ Fixed
+                                                </label>
+                                                <label
+                                                    className={`cursor-pointer px-3 py-2 text-xs font-semibold border-l border-gray-300 dark:border-gray-600 transition focus-within:ring-2 focus-within:ring-indigo-500 focus-within:ring-inset ${
+                                                        data.discount_type === 'percent'
+                                                            ? 'bg-indigo-600 text-white'
+                                                            : 'bg-white dark:bg-gray-800 text-gray-700 dark:text-gray-300 hover:bg-gray-50 dark:hover:bg-gray-700'
+                                                    }`}
+                                                >
+                                                    <input
+                                                        type="radio"
+                                                        name="order_discount_type"
+                                                        value="percent"
+                                                        checked={data.discount_type === 'percent'}
+                                                        onChange={e => updateOrderDiscount('discount_type', e.target.value)}
+                                                        className="sr-only"
+                                                    />
+                                                    % Percent
+                                                </label>
+                                            </fieldset>
+                                            <input
+                                                id="order-discount-value"
+                                                type="number"
+                                                inputMode="decimal"
+                                                step="0.01"
+                                                min="0"
+                                                max={data.discount_type === 'percent' ? '100' : undefined}
+                                                value={data.discount_value}
+                                                onChange={e => updateOrderDiscount('discount_value', e.target.value)}
+                                                placeholder={data.discount_type === 'percent' ? '0%' : '0.00'}
+                                                aria-invalid={orderDiscountError ? 'true' : 'false'}
+                                                aria-describedby={orderDiscountError ? 'order-discount-error' : undefined}
+                                                className="block w-full rounded-md border-gray-300 shadow-sm dark:bg-gray-800 dark:border-gray-600 dark:text-gray-200 text-sm focus:ring-indigo-500 focus:border-indigo-500"
+                                            />
+                                        </div>
+                                        {orderDiscountError && (
+                                            <p id="order-discount-error" className="text-red-600 dark:text-red-400 text-xs font-medium">
+                                                {orderDiscountError}
+                                            </p>
+                                        )}
+                                    </div>
+
+                                    {/* Pricing Summary */}
+                                    <div className="bg-gray-50 dark:bg-gray-900/60 border border-gray-200 dark:border-gray-700 rounded-lg p-4 space-y-2">
+                                        {orderPricing.itemDiscountsTotal > 0 && (
+                                            <>
+                                                <div className="flex justify-between text-xs text-gray-500 dark:text-gray-400">
+                                                    <span>Items Gross:</span>
+                                                    <span>₱{orderPricing.grossSubtotal.toFixed(2)}</span>
+                                                </div>
+                                                <div className="flex justify-between text-xs text-emerald-700 dark:text-emerald-400 font-medium">
+                                                    <span>Line Item Discounts:</span>
+                                                    <span>-₱{orderPricing.itemDiscountsTotal.toFixed(2)}</span>
+                                                </div>
+                                            </>
+                                        )}
+                                        <div className="flex justify-between text-sm text-gray-600 dark:text-gray-300">
+                                            <span>Subtotal:</span>
+                                            <span>₱{orderPricing.itemsSubtotal.toFixed(2)}</span>
+                                        </div>
+                                        {orderPricing.orderDiscountAmount > 0 && (
+                                            <div className="flex justify-between text-sm text-emerald-700 dark:text-emerald-400 font-medium">
+                                                <span>
+                                                    Order Discount
+                                                    {orderPricing.orderDiscountType === 'percent' && orderPricing.orderDiscountValue > 0
+                                                        ? ` (${orderPricing.orderDiscountValue}%)`
+                                                        : ''}
+                                                    :
+                                                </span>
+                                                <span>-₱{orderPricing.orderDiscountAmount.toFixed(2)}</span>
+                                            </div>
+                                        )}
+                                        <div className="flex justify-between items-center pt-2 border-t border-gray-200 dark:border-gray-700">
+                                            <span className="text-sm font-semibold text-gray-700 dark:text-gray-300">Grand Total</span>
+                                            <span className="text-lg font-bold text-gray-900 dark:text-white">₱{parseFloat(data.order_total || 0).toFixed(2)}</span>
+                                        </div>
+                                        {data.payment_status === 'partial' && (
+                                            <div className="flex justify-between text-sm pt-1">
+                                                <span className="text-gray-500 dark:text-gray-400">Balance Due:</span>
+                                                <span className="font-bold text-red-600 dark:text-red-400">₱{(parseFloat(data.order_total || 0) - data.payments.reduce((sum, p) => sum + (parseFloat(p.amount) || 0), 0)).toFixed(2)}</span>
+                                            </div>
+                                        )}
+                                        <input type="hidden" value={data.order_total} />
+                                    </div>
+                                </div>
                                 <div className="md:col-span-3">
                                     <label className="block text-sm font-medium text-gray-700 dark:text-gray-300">Order Notes (Internal)</label>
                                     <textarea value={data.order_notes} onChange={e => setData('order_notes', e.target.value)} rows="3" className="mt-1 block w-full rounded-md border-gray-300 shadow-sm dark:bg-gray-900 dark:border-gray-700 dark:text-gray-300"></textarea>
@@ -320,7 +450,17 @@ export default function Create({ auth, customers, employees, services, payment_m
                                             const isEven = index % 2 === 0;
                                             const serviceName = services.find(s => s.id == item.service_id)?.name;
                                             const hasDims = item.width && item.height;
-                                            const itemTotal = ((parseFloat(item.width) || 1) * (parseFloat(item.height) || 1) * parseFloat(item.quantity) * parseFloat(item.unit_price) || 0).toFixed(2);
+                                            const itemPricing = orderPricing.items[index] || calculateItemPricing(item);
+                                            const itemTotal = itemPricing.netTotal.toFixed(2);
+                                            const itemDiscountError = errors[`items.${index}.discount_value`] || errors[`items.${index}.discount_type`] || (
+                                                itemPricing.isDiscountExceeded
+                                                    ? (itemPricing.discountType === 'percent'
+                                                        ? 'Percentage discount cannot exceed 100%.'
+                                                        : `Discount exceeds item subtotal (₱${itemPricing.grossTotal.toFixed(2)}); capped at ₱${itemPricing.discountAmount.toFixed(2)}.`)
+                                                    : ''
+                                            );
+                                            const itemDiscountInputId = `item-discount-${item._key}`;
+                                            const itemDiscountErrorId = `item-discount-error-${item._key}`;
 
                                             return (
                                                 <div 
@@ -371,6 +511,11 @@ export default function Create({ auth, customers, employees, services, payment_m
                                                         </div>
 
                                                         <div className="flex items-center gap-2.5">
+                                                            {itemPricing.discountAmount > 0 && (
+                                                                <span className="text-xs font-semibold px-2 py-1 rounded-md bg-emerald-100 text-emerald-800 dark:bg-emerald-900/50 dark:text-emerald-300">
+                                                                    -₱{itemPricing.discountAmount.toFixed(2)}
+                                                                </span>
+                                                            )}
                                                             <span className={`text-xs font-bold px-2.5 py-1 rounded-md shadow-xs ${
                                                                 isEven
                                                                     ? 'bg-white dark:bg-gray-800 text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800'
@@ -422,9 +567,93 @@ export default function Create({ auth, customers, employees, services, payment_m
                                                             <div className="col-span-4 md:col-span-3">
                                                                 <label className="block text-xs font-medium text-gray-500 dark:text-gray-400 uppercase tracking-wider mb-1">Service Total</label>
                                                                 <div className="block w-full py-2 px-3 bg-white dark:bg-gray-900 rounded-md border border-gray-300 dark:border-gray-600 dark:text-gray-300 text-sm font-bold text-gray-900 dark:text-white shadow-xs">
-                                                                    ₱{itemTotal}
+                                                                    <span>₱{itemTotal}</span>
+                                                                    {itemPricing.discountAmount > 0 && (
+                                                                        <span className="ml-2 text-xs font-normal text-gray-400 line-through">
+                                                                            ₱{itemPricing.grossTotal.toFixed(2)}
+                                                                        </span>
+                                                                    )}
                                                                 </div>
                                                             </div>
+                                                        </div>
+
+                                                        {/* Line Item Discount */}
+                                                        <div className="bg-emerald-50/50 dark:bg-emerald-950/20 p-3 rounded-lg border border-emerald-200/70 dark:border-emerald-900/50">
+                                                            <div className="flex flex-col sm:flex-row sm:items-center gap-3">
+                                                                <div className="flex items-center justify-between sm:justify-start gap-2 sm:min-w-[140px]">
+                                                                    <label htmlFor={itemDiscountInputId} className="block text-[11px] font-semibold text-gray-600 dark:text-gray-300 uppercase">
+                                                                        Item Discount
+                                                                    </label>
+                                                                    {itemPricing.discountAmount > 0 && (
+                                                                        <span className="sm:hidden text-xs font-semibold px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 dark:bg-emerald-900/50 dark:text-emerald-300">
+                                                                            -₱{itemPricing.discountAmount.toFixed(2)}
+                                                                        </span>
+                                                                    )}
+                                                                </div>
+                                                                <div className="flex flex-1 flex-col sm:flex-row gap-2 sm:items-center">
+                                                                    <fieldset className="inline-flex rounded-md shadow-xs border border-gray-300 dark:border-gray-600 overflow-hidden shrink-0">
+                                                                        <legend className="sr-only">Line item #{index + 1} discount type</legend>
+                                                                        <label
+                                                                            className={`cursor-pointer px-2.5 py-1.5 text-xs font-semibold transition focus-within:ring-2 focus-within:ring-indigo-500 focus-within:ring-inset ${
+                                                                                (item.discount_type || 'fixed') === 'fixed'
+                                                                                    ? 'bg-indigo-600 text-white'
+                                                                                    : 'bg-white dark:bg-gray-800 text-gray-700 dark:text-gray-300 hover:bg-gray-50 dark:hover:bg-gray-700'
+                                                                            }`}
+                                                                        >
+                                                                            <input
+                                                                                type="radio"
+                                                                                name={`item_discount_type_${item._key}`}
+                                                                                value="fixed"
+                                                                                checked={(item.discount_type || 'fixed') === 'fixed'}
+                                                                                onChange={e => updateItem(index, 'discount_type', e.target.value)}
+                                                                                className="sr-only"
+                                                                            />
+                                                                            ₱
+                                                                        </label>
+                                                                        <label
+                                                                            className={`cursor-pointer px-2.5 py-1.5 text-xs font-semibold border-l border-gray-300 dark:border-gray-600 transition focus-within:ring-2 focus-within:ring-indigo-500 focus-within:ring-inset ${
+                                                                                item.discount_type === 'percent'
+                                                                                    ? 'bg-indigo-600 text-white'
+                                                                                    : 'bg-white dark:bg-gray-800 text-gray-700 dark:text-gray-300 hover:bg-gray-50 dark:hover:bg-gray-700'
+                                                                            }`}
+                                                                        >
+                                                                            <input
+                                                                                type="radio"
+                                                                                name={`item_discount_type_${item._key}`}
+                                                                                value="percent"
+                                                                                checked={item.discount_type === 'percent'}
+                                                                                onChange={e => updateItem(index, 'discount_type', e.target.value)}
+                                                                                className="sr-only"
+                                                                            />
+                                                                            %
+                                                                        </label>
+                                                                    </fieldset>
+                                                                    <input
+                                                                        id={itemDiscountInputId}
+                                                                        type="number"
+                                                                        inputMode="decimal"
+                                                                        step="0.01"
+                                                                        min="0"
+                                                                        max={item.discount_type === 'percent' ? '100' : undefined}
+                                                                        value={item.discount_value ?? ''}
+                                                                        onChange={e => updateItem(index, 'discount_value', e.target.value)}
+                                                                        placeholder={item.discount_type === 'percent' ? '0%' : '0.00'}
+                                                                        aria-invalid={itemDiscountError ? 'true' : 'false'}
+                                                                        aria-describedby={itemDiscountError ? itemDiscountErrorId : undefined}
+                                                                        className="block w-full sm:max-w-[180px] rounded-md border-gray-300 shadow-sm dark:bg-gray-800 dark:border-gray-600 dark:text-gray-200 text-xs focus:ring-indigo-500 focus:border-indigo-500"
+                                                                    />
+                                                                    {itemPricing.discountAmount > 0 && (
+                                                                        <span className="hidden sm:inline-flex items-center px-2 py-0.5 rounded-full text-xs font-semibold bg-emerald-100 text-emerald-800 dark:bg-emerald-900/50 dark:text-emerald-300">
+                                                                            Saved ₱{itemPricing.discountAmount.toFixed(2)}
+                                                                        </span>
+                                                                    )}
+                                                                </div>
+                                                            </div>
+                                                            {itemDiscountError && (
+                                                                <p id={itemDiscountErrorId} className="text-red-600 dark:text-red-400 text-xs font-medium mt-1.5">
+                                                                    {itemDiscountError}
+                                                                </p>
+                                                            )}
                                                         </div>
 
                                                         {/* Sizing & Specifications Sub-Panel */}
@@ -467,8 +696,15 @@ export default function Create({ auth, customers, employees, services, payment_m
                         </div>
 
                         {/* Submit */}
-                        <div className="flex justify-end gap-4 mt-6 items-center">
-                            <span className="text-xl font-bold dark:text-white mr-6">Grand Total: ₱{data.order_total}</span>
+                        <div className="flex flex-wrap justify-end gap-4 mt-6 items-center">
+                            <div className="flex items-center gap-3 mr-6">
+                                <span className="text-xl font-bold dark:text-white">Grand Total: ₱{parseFloat(data.order_total || 0).toFixed(2)}</span>
+                                {orderPricing.totalDiscountAmount > 0 && (
+                                    <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-semibold bg-emerald-100 text-emerald-800 dark:bg-emerald-900/50 dark:text-emerald-300">
+                                        Total Saved: -₱{orderPricing.totalDiscountAmount.toFixed(2)}
+                                    </span>
+                                )}
+                            </div>
                             <Link href={route('orders.index')} className="px-4 py-2 border rounded-md text-gray-600 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-700 transition">Cancel</Link>
                             <button type="submit" disabled={processing} className="px-6 py-2 bg-green-600 text-white rounded-md hover:bg-green-700 transition font-medium text-lg disabled:opacity-50">Create Order</button>
                         </div>
