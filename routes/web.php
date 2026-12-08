@@ -1,25 +1,27 @@
 <?php
 
-use App\Http\Controllers\SystemInstallController;
-use App\Http\Controllers\DashboardController;
-
-use App\Http\Controllers\ProfileController;
-use App\Http\Controllers\InventoryController;
-use App\Http\Controllers\ServiceController;
-use App\Http\Controllers\OrderController;
-use App\Http\Controllers\MaterialWasteController;
-use App\Http\Controllers\InvoiceController;
-use App\Http\Controllers\PaymentController;
-use App\Http\Controllers\SettingController;
-use App\Http\Controllers\EmployeeOvertimeController;
-use App\Http\Controllers\CustomerController;
-use App\Http\Controllers\EmployeeController;
-use App\Http\Controllers\EquipmentController;
-use App\Http\Controllers\SupplierController;
 use App\Http\Controllers\ContractorController;
-use App\Http\Controllers\UserController;
-use App\Http\Controllers\TransactionController;
+use App\Http\Controllers\CustomerController;
+use App\Http\Controllers\DashboardController;
+use App\Http\Controllers\EmployeeController;
+use App\Http\Controllers\EmployeeOvertimeController;
+use App\Http\Controllers\EquipmentController;
+use App\Http\Controllers\GlobalSearchController;
+use App\Http\Controllers\InventoryController;
+use App\Http\Controllers\InvoiceController;
+use App\Http\Controllers\MaterialWasteController;
+use App\Http\Controllers\OrderController;
+use App\Http\Controllers\PaymentController;
+use App\Http\Controllers\ProfileController;
+use App\Http\Controllers\QuotationController;
 use App\Http\Controllers\ReportController;
+use App\Http\Controllers\ServiceController;
+use App\Http\Controllers\SettingController;
+use App\Http\Controllers\SupplierController;
+use App\Http\Controllers\SystemInstallController;
+use App\Http\Controllers\TransactionController;
+use App\Http\Controllers\UserController;
+use App\Http\Middleware\AdminMiddleware;
 use Illuminate\Foundation\Application;
 use Illuminate\Support\Facades\Route;
 use Inertia\Inertia;
@@ -46,6 +48,7 @@ Route::get('/resume', function () {
 Route::get('/dashboard', [DashboardController::class, 'index'])->middleware(['auth', 'verified'])->name('dashboard');
 
 Route::middleware('auth')->group(function () {
+    Route::get('global-search', [GlobalSearchController::class, 'index'])->name('global-search');
     Route::get('/profile', [ProfileController::class, 'edit'])->name('profile.edit');
     Route::patch('/profile', [ProfileController::class, 'update'])->name('profile.update');
     Route::delete('/profile', [ProfileController::class, 'destroy'])->name('profile.destroy');
@@ -56,16 +59,16 @@ Route::middleware('auth')->group(function () {
     Route::resource('invoices', InvoiceController::class);
     Route::resource('payments', PaymentController::class);
     Route::resource('customers', CustomerController::class);
-    Route::get('quotation', [\App\Http\Controllers\QuotationController::class, 'index'])->name('quotation.index');
-    Route::post('quotation/settings', [\App\Http\Controllers\QuotationController::class, 'updateSettings'])->name('quotation.settings.update');
-    
+    Route::get('quotation', [QuotationController::class, 'index'])->name('quotation.index');
+    Route::post('quotation/settings', [QuotationController::class, 'updateSettings'])->name('quotation.settings.update');
+
     Route::get('settings', [SettingController::class, 'index'])->name('settings.index');
     Route::post('settings', [SettingController::class, 'update'])->name('settings.update');
-    
+
     Route::post('employees/{employee}/overtimes', [EmployeeOvertimeController::class, 'store'])->name('employee-overtimes.store');
     Route::delete('employee-overtimes/{overtime}', [EmployeeOvertimeController::class, 'destroy'])->name('employee-overtimes.destroy');
-    
-    Route::middleware(\App\Http\Middleware\AdminMiddleware::class)->group(function () {
+
+    Route::middleware(AdminMiddleware::class)->group(function () {
         Route::get('reports', [ReportController::class, 'index'])->name('reports.index');
         Route::post('reports/generate', [ReportController::class, 'generate'])->name('reports.generate');
         Route::post('reports/sync-paid-orders', [ReportController::class, 'syncPaidOrders'])->name('reports.sync-paid-orders');
@@ -78,6 +81,5 @@ Route::middleware('auth')->group(function () {
         Route::delete('material-wastes/{materialWaste}', [MaterialWasteController::class, 'destroy'])->name('material-wastes.destroy');
     });
 });
-
 
 require __DIR__.'/auth.php';

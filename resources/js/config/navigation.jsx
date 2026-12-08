@@ -1,5 +1,5 @@
 const iconProps = {
-    className: 'h-5 w-5 shrink-0',
+    className: 'h-4 w-4 shrink-0',
     fill: 'none',
     viewBox: '0 0 24 24',
     strokeWidth: 1.75,
@@ -96,21 +96,21 @@ const ALL_NAV_ITEMS = {
     },
     orders: {
         key: 'orders',
-        label: 'Orders',
+        label: 'Job Orders',
         routeName: 'orders.index',
         activePattern: 'orders.*',
         icon: Icons.orders,
     },
     customers: {
         key: 'customers',
-        label: 'Customers',
+        label: 'Clients',
         routeName: 'customers.index',
         activePattern: 'customers.*',
         icon: Icons.customers,
     },
     quotation: {
         key: 'quotation',
-        label: 'Quotation',
+        label: 'POS / Quotation',
         routeName: 'quotation.index',
         activePattern: 'quotation.*',
         icon: Icons.quotation,
@@ -145,7 +145,7 @@ const ALL_NAV_ITEMS = {
     },
     reports: {
         key: 'reports',
-        label: 'AI Reports',
+        label: 'Reports',
         routeName: 'reports.index',
         activePattern: 'reports.*',
         icon: Icons.reports,
@@ -187,7 +187,7 @@ const ALL_NAV_ITEMS = {
     },
     settings: {
         key: 'settings',
-        label: 'System Settings',
+        label: 'Settings',
         routeName: 'settings.index',
         activePattern: 'settings.*',
         icon: Icons.settings,
@@ -195,54 +195,58 @@ const ALL_NAV_ITEMS = {
 };
 
 /**
- * Primary quick-access links pinned in the desktop top bar.
+ * Primary quick-access links (kept for compatibility).
  */
 export function getTopBarLinks(isAdmin) {
     if (isAdmin) {
         return [
             ALL_NAV_ITEMS.dashboard,
-            ALL_NAV_ITEMS.orders,
-            ALL_NAV_ITEMS.customers,
             ALL_NAV_ITEMS.quotation,
-            ALL_NAV_ITEMS.services,
+            ALL_NAV_ITEMS.orders,
             ALL_NAV_ITEMS.inventory,
+            ALL_NAV_ITEMS.customers,
+            ALL_NAV_ITEMS.services,
         ];
     }
 
     return [
-        ALL_NAV_ITEMS.orders,
-        ALL_NAV_ITEMS.customers,
         ALL_NAV_ITEMS.quotation,
-        ALL_NAV_ITEMS.services,
+        ALL_NAV_ITEMS.orders,
         ALL_NAV_ITEMS.inventory,
+        ALL_NAV_ITEMS.customers,
+        ALL_NAV_ITEMS.services,
     ];
 }
 
 /**
- * Grouped secondary and administrative links shown in the collapsible sidebar.
+ * All navigation groups shown in the collapsible left sidebar and mobile drawer.
  */
 export function getSidebarGroups(isAdmin) {
-    const groups = [];
-
-    if (!isAdmin) {
-        groups.push({
-            key: 'overview',
-            label: 'Overview',
-            items: [ALL_NAV_ITEMS.dashboard],
-        });
-    }
-
-    groups.push({
-        key: 'billing',
-        label: 'Billing & Finance',
-        items: isAdmin
-            ? [
-                  ALL_NAV_ITEMS.invoices,
-                  ALL_NAV_ITEMS.cashbook,
-                  ALL_NAV_ITEMS.reports,
-              ]
-            : [ALL_NAV_ITEMS.invoices],
-    });
+    const groups = [
+        {
+            key: 'core',
+            label: 'Core',
+            items: [
+                ALL_NAV_ITEMS.dashboard,
+                ALL_NAV_ITEMS.quotation,
+                ALL_NAV_ITEMS.orders,
+                ALL_NAV_ITEMS.inventory,
+                ALL_NAV_ITEMS.customers,
+                ALL_NAV_ITEMS.services,
+            ],
+        },
+        {
+            key: 'billing',
+            label: 'Finance & Reports',
+            items: isAdmin
+                ? [
+                      ALL_NAV_ITEMS.invoices,
+                      ALL_NAV_ITEMS.cashbook,
+                      ALL_NAV_ITEMS.reports,
+                  ]
+                : [ALL_NAV_ITEMS.invoices],
+        },
+    ];
 
     if (isAdmin) {
         groups.push({
@@ -264,4 +268,52 @@ export function getSidebarGroups(isAdmin) {
     }
 
     return groups;
+}
+
+/**
+ * Flat list of accessible sidebar items for the command palette.
+ */
+export function getAllNavItems(isAdmin) {
+    return getSidebarGroups(isAdmin).flatMap((group) =>
+        group.items.map((item) => ({
+            ...item,
+            groupLabel: group.label,
+        })),
+    );
+}
+
+/**
+ * Quick-create actions available in the sticky top bar and global search palette.
+ */
+export function getQuickCreateActions() {
+    return [
+        {
+            key: 'new-order',
+            label: 'New Job Order',
+            description: 'Create a print job order',
+            routeName: 'orders.create',
+            shortcut: 'O',
+        },
+        {
+            key: 'new-quote',
+            label: 'POS / Quotation',
+            description: 'Calculate quote & pricing',
+            routeName: 'quotation.index',
+            shortcut: 'Q',
+        },
+        {
+            key: 'new-client',
+            label: 'New Client',
+            description: 'Register a customer profile',
+            routeName: 'customers.create',
+            shortcut: 'C',
+        },
+        {
+            key: 'new-inventory',
+            label: 'New Inventory Item',
+            description: 'Add paper, vinyl, or ink stock',
+            routeName: 'inventory.create',
+            shortcut: 'I',
+        },
+    ];
 }

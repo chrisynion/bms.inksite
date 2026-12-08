@@ -2,12 +2,37 @@
 @tailwind components;
 @tailwind utilities;
 
+:root {
+    --color-accent-light: #2563eb;
+    --color-accent-dark: #60a5fa;
+    --accent-color: var(--color-accent-light);
+    color-scheme: light;
+    accent-color: var(--accent-color);
+}
+
+:root:has(> head > meta[name="color-scheme"][content="dark"]),
+:root.dark {
+    color-scheme: dark;
+    --accent-color: var(--color-accent-dark);
+}
+
+:root:has(> head > meta[name="color-scheme"][content="light"]) {
+    color-scheme: light;
+    --accent-color: var(--color-accent-light);
+}
+
+@supports (color: light-dark(white, black)) {
+    :root {
+        --accent-color: light-dark(var(--color-accent-light), var(--color-accent-dark));
+    }
+}
+
 dialog:modal {
     overscroll-behavior: contain;
 }
 
 dialog::backdrop {
-    background: rgb(17 24 39 / 0.65);
+    background: rgb(15 23 42 / 0.45);
     backdrop-filter: blur(2px);
     overflow: hidden;
     overscroll-behavior: contain;

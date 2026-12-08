@@ -27,18 +27,18 @@ export function formatPesoExact(value) {
 }
 
 export const DONUT_COLORS = [
-    '#3b82f6', // blue-500
-    '#60a5fa', // blue-400
-    '#93c5fd', // blue-300
-    '#38bdf8', // sky-400
+    '#2563eb', // blue-600
+    '#0ea5e9', // sky-500
+    '#64748b', // slate-500
+    '#94a3b8', // slate-400
     '#cbd5e1', // slate-300
 ];
 
 export const SEMANTIC_DONUT_COLORS = {
-    emerald: '#10b981',
-    amber: '#f59e0b',
-    rose: '#ef4444',
-    blue: '#3b82f6',
-    sky: '#38bdf8',
-    slate: '#94a3b8',
+    emerald: '#059669',
+    amber: '#d97706',
+    rose: '#e11d48',
+    blue: '#2563eb',
+    sky: '#0284c7',
+    slate: '#64748b',
 };
