@@ -7,6 +7,7 @@ use App\Http\Controllers\ProfileController;
 use App\Http\Controllers\InventoryController;
 use App\Http\Controllers\ServiceController;
 use App\Http\Controllers\OrderController;
+use App\Http\Controllers\MaterialWasteController;
 use App\Http\Controllers\InvoiceController;
 use App\Http\Controllers\PaymentController;
 use App\Http\Controllers\SettingController;
@@ -51,6 +52,7 @@ Route::middleware('auth')->group(function () {
     Route::resource('inventory', InventoryController::class);
     Route::resource('services', ServiceController::class);
     Route::resource('orders', OrderController::class);
+    Route::post('material-wastes', [MaterialWasteController::class, 'store'])->name('material-wastes.store');
     Route::resource('invoices', InvoiceController::class);
     Route::resource('payments', PaymentController::class);
     Route::resource('customers', CustomerController::class);
@@ -73,6 +75,7 @@ Route::middleware('auth')->group(function () {
         Route::resource('suppliers', SupplierController::class);
         Route::resource('contractors', ContractorController::class);
         Route::resource('users', UserController::class);
+        Route::delete('material-wastes/{materialWaste}', [MaterialWasteController::class, 'destroy'])->name('material-wastes.destroy');
     });
 });
 

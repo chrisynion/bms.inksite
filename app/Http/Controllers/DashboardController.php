@@ -266,7 +266,7 @@ class DashboardController extends Controller
             'pipeline' => $this->buildPipelineReport($now, $startOfMonth, $prevStart, $prevEnd),
             'revenue' => $isAdmin ? $this->buildRevenueReport($now, $startOfMonth, $prevStart, $prevEnd) : null,
             'financial' => $isAdmin ? $this->buildFinancialReport($now, $startOfMonth, $accountBalances) : null,
-            'operations' => $this->buildOperationsReport($now, $startOfMonth),
+            'operations' => $this->buildOperationsReport($now, $startOfMonth, $isAdmin),
             'customers' => $this->buildCustomersReport($startOfMonth, $isAdmin),
             'people' => $this->buildPeopleReport($now, $startOfMonth, $isAdmin),
         ];
@@ -508,7 +508,7 @@ class DashboardController extends Controller
         ];
     }
 
-    private function buildOperationsReport(Carbon $now, Carbon $startOfMonth): array
+    private function buildOperationsReport(Carbon $now, Carbon $startOfMonth, bool $isAdmin): array
     {
         $activeOrders = Order::with(['customer', 'employee'])
             ->whereIn('status', ['quote', 'pending', 'in_progress', 'ready'])
@@ -569,6 +569,15 @@ class DashboardController extends Controller
         $equipmentOperational = Equipment::where('status', 'operational')->count();
         $equipmentMaintenance = max(0, $equipmentTotal - $equipmentOperational);
 
+        $wasteReport = $this->reporting->getMaterialWasteReport($startOfMonth->toDateString(), $now->toDateString());
+        $wasteByReason = array_map(function (array $row) use ($isAdmin): array {
+            if (! $isAdmin) {
+                unset($row['total_cost']);
+            }
+
+            return $row;
+        }, array_slice($wasteReport['by_reason'] ?? [], 0, 4));
+
         return [
             'active_jobs_count' => $activeOrders->count(),
             'watch_or_over_count' => $watchOrOver,
@@ -586,6 +595,9 @@ class DashboardController extends Controller
                 'operational' => $equipmentOperational,
                 'maintenance' => $equipmentMaintenance,
             ],
+            'waste_incidents_this_month' => (int) ($wasteReport['total_incidents'] ?? 0),
+            'waste_cost_this_month' => $isAdmin ? (float) ($wasteReport['total_waste_cost'] ?? 0) : null,
+            'waste_by_reason' => $wasteByReason,
         ];
     }
 

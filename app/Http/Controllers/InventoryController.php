@@ -2,16 +2,33 @@
 
 namespace App\Http\Controllers;
 
+use App\Models\Employee;
 use App\Models\InventoryItem;
+use App\Models\MaterialWaste;
 use Illuminate\Http\Request;
 use Inertia\Inertia;
 
 class InventoryController extends Controller
 {
-    public function index()
+    public function index(Request $request)
     {
+        $isAdmin = $request->user()?->isAdmin() ?? false;
+
+        $recentWastes = MaterialWaste::with(['order:id,order_number', 'employee', 'logger:id,name'])
+            ->orderByDesc('waste_date')
+            ->orderByDesc('id')
+            ->take(20)
+            ->get()
+            ->map(fn (MaterialWaste $waste) => $waste->toFrontendArray($isAdmin))
+            ->values()
+            ->all();
+
         return Inertia::render('Inventory/Index', [
-            'inventory' => InventoryItem::latest()->get()
+            'inventory' => InventoryItem::latest()->get(),
+            'recent_wastes' => $recentWastes,
+            'employees' => Employee::orderBy('name')->get(['id', 'name']),
+            'waste_reasons' => MaterialWaste::REASONS,
+            'can_manage_waste' => $isAdmin,
         ]);
     }
 
@@ -31,7 +48,7 @@ class InventoryController extends Controller
             'width' => 'nullable|numeric',
             'length' => 'nullable|numeric',
             'price' => 'required|numeric|min:0',
-            'stock' => 'required|integer|min:0',
+            'stock' => 'required|numeric|min:0',
             'location' => 'nullable|string',
             'form' => 'nullable|string',
             // Roll specific
@@ -68,7 +85,7 @@ class InventoryController extends Controller
             'width' => 'nullable|numeric',
             'length' => 'nullable|numeric',
             'price' => 'required|numeric|min:0',
-            'stock' => 'required|integer|min:0',
+            'stock' => 'required|numeric|min:0',
             'location' => 'nullable|string',
             'form' => 'nullable|string',
             // Roll specific

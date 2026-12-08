@@ -117,7 +117,7 @@ export default function Edit({ auth, item }) {
                                 </div>
                                 <div>
                                     <label className="block text-sm font-medium text-gray-700 dark:text-gray-300">Stock *</label>
-                                    <input type="number" value={data.stock} onChange={e => setData('stock', e.target.value)} className="mt-1 block w-full rounded-md border-gray-300 shadow-sm dark:bg-gray-900 dark:border-gray-700 dark:text-gray-300" required />
+                                    <input type="number" step="0.01" min="0" value={data.stock} onChange={e => setData('stock', e.target.value)} className="mt-1 block w-full rounded-md border-gray-300 shadow-sm dark:bg-gray-900 dark:border-gray-700 dark:text-gray-300" required />
                                     {errors.stock && <div className="text-red-500 mt-1 text-sm">{errors.stock}</div>}
                                 </div>
                             </div>

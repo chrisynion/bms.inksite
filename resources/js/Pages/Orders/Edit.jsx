@@ -3,6 +3,8 @@ import { Head, Link, useForm, router } from '@inertiajs/react';
 import { useEffect, useState } from 'react';
 import axios from 'axios';
 import SearchableSelect from '@/Components/SearchableSelect';
+import MaterialWasteModal from '@/Components/MaterialWasteModal';
+import ConfirmDeleteDialog from '@/Components/ConfirmDeleteDialog';
 import { calculateItemPricing, calculateOrderPricing } from '@/utils/orderPricing';
 
 const PRESET_SIZES = [
@@ -54,9 +56,42 @@ const buildFormData = (order) => ({
         : [{ _key: 'init-0', id: null, service_id: '', description: '', quantity: 1, unit_price: 0, discount_type: 'fixed', discount_value: '', width: '', height: '', sync_inventory: false }],
 });
 
-export default function Edit({ auth, order, customers, employees, services, payment_modes, flash }) {
+export default function Edit({
+    auth,
+    order,
+    customers,
+    employees,
+    services,
+    payment_modes,
+    flash,
+    material_wastes = [],
+    waste_summary = { count: 0, total_cost: null },
+    inventory_items = [],
+    order_material_ids = [],
+    order_item_materials = {},
+    waste_reasons = {},
+    can_manage_waste = false,
+}) {
     const [deletingKeys, setDeletingKeys] = useState([]);
+    const [showWasteModal, setShowWasteModal] = useState(false);
+    const [wasteToDelete, setWasteToDelete] = useState(null);
+    const [deletingWaste, setDeletingWaste] = useState(false);
     const { data, setData, put, processing, errors } = useForm(buildFormData(order));
+
+    const handleDeleteWaste = () => {
+        if (!wasteToDelete) return;
+        setDeletingWaste(true);
+        router.delete(route('material-wastes.destroy', wasteToDelete.id), {
+            preserveScroll: true,
+            onSuccess: () => {
+                sessionStorage.setItem('orders_need_refresh', 'true');
+                setWasteToDelete(null);
+            },
+            onFinish: () => {
+                setDeletingWaste(false);
+            },
+        });
+    };
 
     const [showQuickCustomer, setShowQuickCustomer] = useState(false);
     const [quickCust, setQuickCust] = useState({ name: '', phone: '' });
@@ -223,6 +258,13 @@ export default function Edit({ auth, order, customers, employees, services, paym
                             {orderPricing.totalDiscountAmount > 0 && (
                                 <span className="inline-flex items-center px-2 py-0.5 rounded-full text-xs font-semibold bg-emerald-100 text-emerald-800 dark:bg-emerald-900/50 dark:text-emerald-300">
                                     Disc: -₱{orderPricing.totalDiscountAmount.toFixed(2)}
+                                </span>
+                            )}
+                            {waste_summary?.count > 0 && (
+                                <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-semibold bg-rose-100 text-rose-800 dark:bg-rose-900/50 dark:text-rose-300">
+                                    {waste_summary.total_cost !== null && waste_summary.total_cost !== undefined
+                                        ? `Waste: -₱${Number(waste_summary.total_cost).toFixed(2)} (${waste_summary.count})`
+                                        : `Waste Logged: ${waste_summary.count}`}
                                 </span>
                             )}
                         </div>
@@ -864,6 +906,152 @@ export default function Edit({ auth, order, customers, employees, services, paym
                     </div>
                 </div>
             </form>
+
+            {/* Material Waste / Spoilage Section (Strictly outside <form>, never billed to customer) */}
+            <div className="max-w-7xl mx-auto sm:px-6 lg:px-8 pb-12">
+                <div className="bg-white dark:bg-gray-800 overflow-hidden shadow-sm sm:rounded-lg p-6 border border-rose-100 dark:border-rose-900/40">
+                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-gray-200 dark:border-gray-700 pb-4 mb-4">
+                        <div>
+                            <div className="flex flex-wrap items-center gap-2">
+                                <h3 className="text-lg font-medium text-gray-900 dark:text-gray-100">
+                                    Material Waste / Spoilage
+                                </h3>
+                                <span className="inline-flex items-center px-2 py-0.5 rounded-full text-xs font-semibold bg-rose-100 text-rose-800 dark:bg-rose-900/40 dark:text-rose-300">
+                                    Internal — Not Billed
+                                </span>
+                            </div>
+                            <p className="text-xs text-gray-500 dark:text-gray-400 mt-1">
+                                Track misprints, cutting errors, or ruined materials. Deducts stock without changing customer billing or invoices.
+                            </p>
+                        </div>
+                        <button
+                            type="button"
+                            onClick={() => setShowWasteModal(true)}
+                            className="inline-flex items-center justify-center gap-1.5 px-4 py-2 bg-rose-600 text-white text-sm font-medium rounded-md hover:bg-rose-700 transition shadow-sm shrink-0"
+                        >
+                            + Log Material Waste
+                        </button>
+                    </div>
+
+                    {material_wastes.length > 0 ? (
+                        <div className="overflow-x-auto">
+                            <table className="min-w-full divide-y divide-gray-200 dark:divide-gray-700 text-sm">
+                                <thead className="bg-gray-50 dark:bg-gray-900/60">
+                                    <tr>
+                                        <th scope="col" className="px-4 py-2.5 text-left text-xs font-semibold text-gray-500 dark:text-gray-400 uppercase">Date</th>
+                                        <th scope="col" className="px-4 py-2.5 text-left text-xs font-semibold text-gray-500 dark:text-gray-400 uppercase">Material &amp; Specs</th>
+                                        <th scope="col" className="px-4 py-2.5 text-right text-xs font-semibold text-gray-500 dark:text-gray-400 uppercase">Deducted</th>
+                                        <th scope="col" className="px-4 py-2.5 text-left text-xs font-semibold text-gray-500 dark:text-gray-400 uppercase">Reason</th>
+                                        <th scope="col" className="px-4 py-2.5 text-left text-xs font-semibold text-gray-500 dark:text-gray-400 uppercase">Operator</th>
+                                        <th scope="col" className="px-4 py-2.5 text-left text-xs font-semibold text-gray-500 dark:text-gray-400 uppercase">Notes</th>
+                                        {can_manage_waste && (
+                                            <th scope="col" className="px-4 py-2.5 text-right text-xs font-semibold text-gray-500 dark:text-gray-400 uppercase">Cost</th>
+                                        )}
+                                        {can_manage_waste && (
+                                            <th scope="col" className="px-4 py-2.5 text-right text-xs font-semibold text-gray-500 dark:text-gray-400 uppercase">Action</th>
+                                        )}
+                                    </tr>
+                                </thead>
+                                <tbody className="divide-y divide-gray-100 dark:divide-gray-700/60">
+                                    {material_wastes.map((waste) => {
+                                        const linkedItem = waste.order_item_id
+                                            ? order.items?.find((i) => i.id === waste.order_item_id)
+                                            : null;
+
+                                        return (
+                                            <tr key={waste.id} className="hover:bg-gray-50 dark:hover:bg-gray-900/30">
+                                                <td className="px-4 py-3 whitespace-nowrap text-xs text-gray-600 dark:text-gray-300">
+                                                    {waste.waste_date || '—'}
+                                                </td>
+                                                <td className="px-4 py-3">
+                                                    <div className="font-semibold text-gray-900 dark:text-gray-100">
+                                                        {waste.inventory_item_name}
+                                                    </div>
+                                                    {waste.width && waste.height ? (
+                                                        <div className="text-xs text-gray-500 dark:text-gray-400">
+                                                            {waste.width} × {waste.height} ft × {waste.quantity}
+                                                        </div>
+                                                    ) : (
+                                                        <div className="text-xs text-gray-500 dark:text-gray-400">
+                                                            Qty: {waste.quantity} {waste.material_form || ''}
+                                                        </div>
+                                                    )}
+                                                    {linkedItem && (
+                                                        <div className="text-[11px] text-indigo-600 dark:text-indigo-400">
+                                                            Item: {linkedItem.description || `#${linkedItem.id}`}
+                                                        </div>
+                                                    )}
+                                                </td>
+                                                <td className="px-4 py-3 whitespace-nowrap text-right font-semibold text-gray-900 dark:text-gray-100">
+                                                    {Number(waste.deducted_amount).toFixed(2)} {waste.material_form || ''}
+                                                </td>
+                                                <td className="px-4 py-3 whitespace-nowrap">
+                                                    <span className="inline-flex px-2 py-0.5 rounded-full text-xs font-medium bg-amber-100 text-amber-800 dark:bg-amber-900/40 dark:text-amber-300">
+                                                        {waste.reason_label}
+                                                    </span>
+                                                </td>
+                                                <td className="px-4 py-3">
+                                                    <div className="text-gray-800 dark:text-gray-200 text-xs font-medium">
+                                                        {waste.employee_name || 'Unassigned'}
+                                                    </div>
+                                                    {waste.logged_by_name && (
+                                                        <div className="text-[11px] text-gray-500 dark:text-gray-400">
+                                                            Logged by {waste.logged_by_name}
+                                                        </div>
+                                                    )}
+                                                </td>
+                                                <td className="px-4 py-3 text-xs text-gray-600 dark:text-gray-300 max-w-xs">
+                                                    {waste.notes || '—'}
+                                                </td>
+                                                {can_manage_waste && (
+                                                    <td className="px-4 py-3 whitespace-nowrap text-right font-bold text-rose-700 dark:text-rose-400">
+                                                        ₱{Number(waste.total_cost || 0).toFixed(2)}
+                                                    </td>
+                                                )}
+                                                {can_manage_waste && (
+                                                    <td className="px-4 py-3 whitespace-nowrap text-right">
+                                                        <button
+                                                            type="button"
+                                                            onClick={() => setWasteToDelete(waste)}
+                                                            className="text-xs font-semibold text-rose-600 hover:text-rose-800 dark:text-rose-400 dark:hover:text-rose-300"
+                                                        >
+                                                            Delete &amp; Restore
+                                                        </button>
+                                                    </td>
+                                                )}
+                                            </tr>
+                                        );
+                                    })}
+                                </tbody>
+                            </table>
+                        </div>
+                    ) : (
+                        <div className="py-6 text-center text-sm text-gray-500 dark:text-gray-400 border border-dashed border-gray-200 dark:border-gray-700 rounded-lg">
+                            No wasted materials logged for this order.
+                        </div>
+                    )}
+                </div>
+            </div>
+
+            <MaterialWasteModal
+                open={showWasteModal}
+                onClose={() => setShowWasteModal(false)}
+                inventoryItems={inventory_items}
+                wasteReasons={waste_reasons}
+                employees={employees}
+                order={order}
+                orderMaterialIds={order_material_ids}
+                orderItemMaterials={order_item_materials}
+                showCosts={can_manage_waste}
+            />
+
+            <ConfirmDeleteDialog
+                open={Boolean(wasteToDelete)}
+                onClose={() => setWasteToDelete(null)}
+                onConfirm={handleDeleteWaste}
+                processing={deletingWaste}
+                waste={wasteToDelete}
+            />
 
             {/* Quick Customer Modal */}
             {showQuickCustomer && (

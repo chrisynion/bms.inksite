@@ -320,6 +320,13 @@ export default function Index({ auth, orders, filters }) {
                                                                 Disc: -₱{totalDiscount.toFixed(2)}
                                                             </div>
                                                         )}
+                                                        {(item.material_wastes_count || 0) > 0 && (
+                                                            <div className="text-[11px] font-medium text-rose-600 dark:text-rose-400">
+                                                                {item.waste_cost_total !== undefined && item.waste_cost_total !== null
+                                                                    ? `Waste: ₱${parseFloat(item.waste_cost_total).toFixed(2)}`
+                                                                    : `Waste: ${item.material_wastes_count} log(s)`}
+                                                            </div>
+                                                        )}
                                                     </td>
                                                     <td className="px-6 py-4 whitespace-nowrap text-sm font-medium text-right flex justify-end gap-3">
                                                         <Link href={route('orders.edit', item.id)} className="text-indigo-600 hover:text-indigo-900 dark:text-indigo-400 dark:hover:text-indigo-300 transition">Edit / View</Link>

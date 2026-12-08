@@ -6,6 +6,7 @@ use App\Models\Customer;
 use App\Models\Employee;
 use App\Models\EmployeeOvertime;
 use App\Models\InventoryItem;
+use App\Models\MaterialWaste;
 use App\Models\Order;
 use App\Models\OrderItem;
 use App\Models\OrderPayment;
@@ -461,7 +462,103 @@ class ReportingService
     }
 
     /**
-     * 6. Full Business Snapshot combining all dimensions for executive AI reporting.
+     * 6. Material Waste & Spoilage Report for a date range.
+     */
+    public function getMaterialWasteReport(?string $startDate = null, ?string $endDate = null): array
+    {
+        $range = $this->resolveDateRange($startDate, $endDate);
+
+        $wastes = MaterialWaste::with(['order:id,order_number', 'employee'])
+            ->whereDate('waste_date', '>=', $range['start_date'])
+            ->whereDate('waste_date', '<=', $range['end_date'])
+            ->orderByDesc('waste_date')
+            ->orderByDesc('id')
+            ->get();
+
+        $orderLinked = $wastes->whereNotNull('order_id');
+        $shopGeneral = $wastes->whereNull('order_id');
+
+        $byReason = $wastes->groupBy('reason')
+            ->map(fn ($rows, $reason) => [
+                'reason' => (string) $reason,
+                'label' => MaterialWaste::REASONS[$reason] ?? (string) $reason,
+                'count' => $rows->count(),
+                'total_deducted' => round((float) $rows->sum('deducted_amount'), 2),
+                'total_cost' => round((float) $rows->sum('total_cost'), 2),
+            ])
+            ->sortByDesc('total_cost')
+            ->values()
+            ->all();
+
+        $topWastedMaterials = $wastes->groupBy('inventory_item_name')
+            ->map(function ($rows, $itemName) {
+                $first = $rows->first();
+
+                return [
+                    'inventory_item_id' => $first?->inventory_item_id,
+                    'inventory_item_name' => (string) $itemName,
+                    'material_form' => $first?->material_form,
+                    'count' => $rows->count(),
+                    'total_deducted' => round((float) $rows->sum('deducted_amount'), 2),
+                    'total_cost' => round((float) $rows->sum('total_cost'), 2),
+                ];
+            })
+            ->sortByDesc('total_cost')
+            ->take(10)
+            ->values()
+            ->all();
+
+        $byEmployee = $wastes->groupBy(fn (MaterialWaste $w) => $w->employee_id ?? 'unassigned')
+            ->map(function ($rows) {
+                $first = $rows->first();
+
+                return [
+                    'employee_id' => $first?->employee_id,
+                    'employee_name' => $first?->employee?->name ?? 'Unassigned',
+                    'count' => $rows->count(),
+                    'total_cost' => round((float) $rows->sum('total_cost'), 2),
+                ];
+            })
+            ->sortByDesc('total_cost')
+            ->values()
+            ->all();
+
+        $recentEntries = $wastes->take(10)
+            ->map(fn (MaterialWaste $waste) => [
+                'waste_date' => $waste->waste_date?->toDateString(),
+                'order_number' => $waste->order?->order_number,
+                'inventory_item_name' => $waste->inventory_item_name,
+                'material_form' => $waste->material_form,
+                'deducted_amount' => (float) $waste->deducted_amount,
+                'reason' => $waste->reason,
+                'reason_label' => MaterialWaste::REASONS[$waste->reason] ?? $waste->reason,
+                'total_cost' => (float) $waste->total_cost,
+                'employee_name' => $waste->employee?->name,
+                'notes' => $waste->notes,
+            ])
+            ->values()
+            ->all();
+
+        return [
+            'period' => [
+                'start_date' => $range['start_date'],
+                'end_date' => $range['end_date'],
+            ],
+            'total_incidents' => $wastes->count(),
+            'total_waste_cost' => round((float) $wastes->sum('total_cost'), 2),
+            'order_linked_count' => $orderLinked->count(),
+            'order_linked_cost' => round((float) $orderLinked->sum('total_cost'), 2),
+            'shop_general_count' => $shopGeneral->count(),
+            'shop_general_cost' => round((float) $shopGeneral->sum('total_cost'), 2),
+            'by_reason' => $byReason,
+            'top_wasted_materials' => $topWastedMaterials,
+            'by_employee' => $byEmployee,
+            'recent_entries' => $recentEntries,
+        ];
+    }
+
+    /**
+     * 7. Full Business Snapshot combining all dimensions for executive AI reporting.
      */
     public function getFullBusinessSnapshot(?string $startDate = null, ?string $endDate = null): array
     {
@@ -478,6 +575,7 @@ class ReportingService
             'financial_summary' => $this->getFinancialSummary($startDate, $endDate),
             'orders_and_services' => $this->analyzeOrdersAndServices($startDate, $endDate),
             'inventory_report' => $this->getInventoryReport(10),
+            'material_waste' => $this->getMaterialWasteReport($startDate, $endDate),
             'customer_insights' => $this->getCustomerInsights(10),
             'employee_workload' => $this->getEmployeeWorkload($startDate, $endDate),
         ];

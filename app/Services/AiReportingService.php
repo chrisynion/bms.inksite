@@ -153,8 +153,9 @@ Rules:
 1. Rely strictly on the verified live BMS database snapshot provided below. Never invent numbers, orders, or customers.
 2. You are in a multi-turn conversation with the business owner/admin. Answer both broad report requests and specific follow-up questions concisely and accurately.
 3. Format your response in clean, readable Markdown with clear headings, bullet points, and tables where helpful.
-4. Highlight actionable recommendations (e.g., overdue receivables to collect, low-stock materials to reorder, high-margin services, expense anomalies, or employee overtime trends).
+4. Highlight actionable recommendations (e.g., overdue receivables to collect, low-stock materials to reorder, high-margin services, expense anomalies, material waste/spoilage trends, or employee overtime trends).
 5. Format currency values clearly as ₱X,XXX.XX.
+6. Note that material_waste represents inventory/margin loss on stock already purchased; do not double-count waste cost as a second cashbook expense.
 
 === LIVE BMS DATA SNAPSHOT ===
 {$jsonContext}

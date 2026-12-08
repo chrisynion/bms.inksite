@@ -1,8 +1,20 @@
-import { useState, useMemo } from 'react';
+import { useState } from 'react';
 import { Combobox, ComboboxButton, ComboboxInput, ComboboxOption, ComboboxOptions, Transition } from '@headlessui/react';
 import { Fragment } from 'react';
 
-export default function SearchableSelect({ options, value, onChange, placeholder = "Select...", className = "" }) {
+export default function SearchableSelect({
+    options,
+    value,
+    onChange,
+    placeholder = 'Select...',
+    className = '',
+    id,
+    name,
+    ariaInvalid,
+    ariaDescribedBy,
+    inputRef,
+    autoFocus = false,
+}) {
     const [query, setQuery] = useState('');
 
     const filteredOptions = query === ''
@@ -14,20 +26,27 @@ export default function SearchableSelect({ options, value, onChange, placeholder
                 .includes(query.toLowerCase().replace(/\s+/g, ''))
         );
 
-    const selectedOption = options.find(o => o.id == value) || null;
+    const selectedOption = options.find((o) => o.id == value) || null;
 
     return (
         <div className={className}>
             <Combobox value={value} onChange={onChange}>
                 <div className="relative mt-1">
-                    <div className="relative w-full cursor-default overflow-hidden rounded-md border border-gray-300 dark:border-gray-700 bg-white dark:bg-gray-900 text-left shadow-sm focus-within:ring-1 focus-within:ring-indigo-500 sm:text-sm">
+                    <div className="relative w-full cursor-default overflow-hidden rounded-md border border-gray-300 dark:border-gray-700 bg-white dark:bg-gray-900 text-left shadow-sm focus-within:ring-2 focus-within:ring-indigo-500 sm:text-sm">
                         <ComboboxInput
+                            ref={inputRef}
+                            id={id}
+                            name={name}
+                            autoFocus={autoFocus}
+                            data-autofocus={autoFocus ? 'true' : undefined}
+                            aria-invalid={ariaInvalid}
+                            aria-describedby={ariaDescribedBy}
                             className="w-full border-none py-2 pl-3 pr-10 text-sm leading-5 text-gray-900 dark:text-gray-300 focus:ring-0 dark:bg-gray-900"
                             displayValue={() => selectedOption?.name || ''}
                             onChange={(event) => setQuery(event.target.value)}
                             placeholder={placeholder}
                         />
-                        <ComboboxButton className="absolute inset-y-0 right-0 flex items-center pr-2">
+                        <ComboboxButton className="absolute inset-y-0 right-0 flex items-center pr-2" aria-label="Toggle options">
                             <svg className="h-5 w-5 text-gray-400" viewBox="0 0 20 20" fill="none" stroke="currentColor">
                                 <path d="M7 7l3-3 3 3m0 6l-3 3-3-3" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
                             </svg>
@@ -40,7 +59,7 @@ export default function SearchableSelect({ options, value, onChange, placeholder
                         leaveTo="opacity-0"
                         afterLeave={() => setQuery('')}
                     >
-                        <ComboboxOptions className="absolute z-10 mt-1 max-h-60 w-full overflow-auto rounded-md bg-white dark:bg-gray-800 py-1 text-base shadow-lg ring-1 ring-black ring-opacity-5 focus:outline-none sm:text-sm border dark:border-gray-700">
+                        <ComboboxOptions className="absolute z-20 mt-1 max-h-60 w-full overflow-auto rounded-md bg-white dark:bg-gray-800 py-1 text-base shadow-lg ring-1 ring-black ring-opacity-5 focus:outline-none sm:text-sm border dark:border-gray-700">
                             {filteredOptions.length === 0 && query !== '' ? (
                                 <div className="relative cursor-default select-none py-2 px-4 text-gray-700 dark:text-gray-400">
                                     Nothing found.

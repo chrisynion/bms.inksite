@@ -194,8 +194,10 @@ const HEALTH_BADGES = {
     over: 'bg-rose-50 text-rose-700 border-rose-200',
 };
 
-export function OperationsReport({ data = {} }) {
+export function OperationsReport({ data = {}, isAdmin = false }) {
     const eq = data.equipment_summary || {};
+    const wasteReasons = data.waste_by_reason || [];
+    const wasteCount = data.waste_incidents_this_month || 0;
     const summaryItems = [
         {
             label: 'ACTIVE PRINT QUEUE',
@@ -237,6 +239,47 @@ export function OperationsReport({ data = {} }) {
     return (
         <div>
             <SummaryBanner items={summaryItems} />
+            <div className="mb-6 bg-white dark:bg-gray-800 rounded-2xl border border-rose-200/70 dark:border-rose-900/40 shadow-sm px-6 py-4 flex flex-wrap items-center justify-between gap-4">
+                <div className="flex flex-wrap items-center gap-3">
+                    <span className="inline-flex px-2.5 py-1 rounded-full text-xs font-bold bg-rose-100 text-rose-800 dark:bg-rose-900/40 dark:text-rose-300">
+                        MATERIAL WASTE (THIS MONTH)
+                    </span>
+                    <span className="text-sm font-bold text-slate-800 dark:text-white">
+                        {wasteCount} {wasteCount === 1 ? 'incident' : 'incidents'}
+                    </span>
+                    {isAdmin && data.waste_cost_this_month !== null && data.waste_cost_this_month !== undefined && (
+                        <span className="text-sm font-black text-rose-600 dark:text-rose-400">
+                            ({formatPesoExact(data.waste_cost_this_month)})
+                        </span>
+                    )}
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                    {wasteReasons.length > 0 ? (
+                        wasteReasons.map((reason) => (
+                            <span
+                                key={reason.reason}
+                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-medium bg-amber-50 text-amber-800 border border-amber-200 dark:bg-amber-900/30 dark:text-amber-200 dark:border-amber-800"
+                            >
+                                <span>{reason.label}:</span>
+                                <span className="font-bold">{reason.count}</span>
+                                {isAdmin && reason.total_cost !== undefined && (
+                                    <span className="opacity-80">({formatPesoExact(reason.total_cost)})</span>
+                                )}
+                            </span>
+                        ))
+                    ) : (
+                        <span className="text-xs text-slate-500 dark:text-gray-400">
+                            No material waste logged this month.
+                        </span>
+                    )}
+                    <Link
+                        href={route('inventory.index')}
+                        className="ml-2 text-xs font-semibold text-blue-600 dark:text-blue-400 hover:underline"
+                    >
+                        View Inventory &amp; Waste →
+                    </Link>
+                </div>
+            </div>
             <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
                 <div className="lg:col-span-7 bg-white dark:bg-gray-800 rounded-2xl border border-slate-200/80 dark:border-gray-700 shadow-sm p-6">
                     <div className="flex items-center justify-between mb-4">

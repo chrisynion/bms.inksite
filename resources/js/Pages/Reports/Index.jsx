@@ -32,6 +32,7 @@ export default function Index({ auth, snapshot, filters, ai_config, mcp_info }) 
     const ord = snapshot.orders_and_services;
     const inv = snapshot.inventory_report;
     const emp = snapshot.employee_workload;
+    const waste = snapshot.material_waste || {};
 
     useEffect(() => {
         try {
@@ -154,6 +155,11 @@ export default function Index({ auth, snapshot, filters, ai_config, mcp_info }) 
             title: 'Inventory & Overtime Audit',
             desc: 'Check low-stock materials and employee workload / overtime costs.',
             prompt: 'Audit our inventory stock alerts and employee workload/overtime costs for this period. Identify urgent restock priorities and evaluate overtime expenses relative to order volume.',
+        },
+        {
+            title: 'Material Waste & Spoilage Audit',
+            desc: 'Inspect waste costs, top spoiled materials, failure reasons, and operator trends.',
+            prompt: 'Audit our material waste and spoilage for this period. Summarize total waste cost, top wasted materials, breakdown by reason and operator, and recommend practical shop-floor actions to reduce reprints and scrap.',
         },
     ];
 
@@ -307,7 +313,7 @@ export default function Index({ auth, snapshot, filters, ai_config, mcp_info }) 
                     </div>
 
                     {/* Deterministic KPI Cards */}
-                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-4">
                         <div className="bg-white dark:bg-gray-800 p-5 rounded-lg shadow-sm border border-gray-100 dark:border-gray-700">
                             <div className="text-xs font-medium text-gray-500 dark:text-gray-400 uppercase">Total Cash In (Period)</div>
                             <div className="text-2xl font-bold text-emerald-600 dark:text-emerald-400 mt-1">
@@ -338,8 +344,18 @@ export default function Index({ auth, snapshot, filters, ai_config, mcp_info }) 
                             </div>
                         </div>
 
+                        <div className="bg-white dark:bg-gray-800 p-5 rounded-lg shadow-sm border border-rose-100 dark:border-rose-900/40">
+                            <div className="text-xs font-medium text-gray-500 dark:text-gray-400 uppercase">Material Waste (Period)</div>
+                            <div className="text-2xl font-bold text-rose-600 dark:text-rose-400 mt-1">
+                                {formatCurrency(waste.total_waste_cost || 0)}
+                            </div>
+                            <div className="text-xs text-gray-500 mt-1">
+                                {waste.total_incidents || 0} logs (Order: {waste.order_linked_count || 0} | Shop: {waste.shop_general_count || 0})
+                            </div>
+                        </div>
+
                         <div className="bg-white dark:bg-gray-800 p-5 rounded-lg shadow-sm border border-gray-100 dark:border-gray-700">
-                            <div className="text-xs font-medium text-gray-500 dark:text-gray-400 uppercase">Operations & Alerts</div>
+                            <div className="text-xs font-medium text-gray-500 dark:text-gray-400 uppercase">Operations &amp; Alerts</div>
                             <div className="text-2xl font-bold text-indigo-600 dark:text-indigo-400 mt-1">
                                 {ord.total_orders_in_period} Orders
                             </div>
@@ -390,7 +406,7 @@ export default function Index({ auth, snapshot, filters, ai_config, mcp_info }) 
                         </div>
 
                         {/* One-Click Preset Reports */}
-                        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-3 my-5">
+                        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5 gap-3 my-5">
                             {presetPrompts.map((item, idx) => (
                                 <button
                                     key={idx}

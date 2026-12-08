@@ -121,7 +121,7 @@ export default function Dashboard({
                     )}
 
                     {activeTab === 'operations' && (
-                        <OperationsReport data={reports.operations || {}} />
+                        <OperationsReport data={reports.operations || {}} isAdmin={isAdmin} />
                     )}
 
                     {activeTab === 'customers' && (

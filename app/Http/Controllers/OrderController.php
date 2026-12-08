@@ -4,6 +4,8 @@ namespace App\Http\Controllers;
 
 use App\Models\Customer;
 use App\Models\Employee;
+use App\Models\InventoryItem;
+use App\Models\MaterialWaste;
 use App\Models\Order;
 use App\Models\OrderItem;
 use App\Models\Service;
@@ -52,8 +54,15 @@ class OrderController extends Controller
                 break;
         }
 
+        $isAdmin = $request->user()?->isAdmin() ?? false;
+
         $query = Order::with(['customer', 'employee', 'payments'])
-            ->withSum('items as item_discounts_total', 'discount_amount');
+            ->withSum('items as item_discounts_total', 'discount_amount')
+            ->withCount('materialWastes');
+
+        if ($isAdmin) {
+            $query->withSum('materialWastes as waste_cost_total', 'total_cost');
+        }
 
         if ($startDate && $endDate) {
             $query->where(function ($q) use ($startDate, $endDate) {
@@ -177,20 +186,55 @@ class OrderController extends Controller
         return redirect()->route('orders.index')->with('success', 'Order created successfully.');
     }
 
-    public function edit(Order $order)
+    public function edit(Request $request, Order $order)
     {
+        $isAdmin = $request->user()?->isAdmin() ?? false;
+
         $settings = Setting::where('key', 'payment_modes')->first();
         $paymentModes = $settings ? json_decode($settings->value, true) : [['name' => 'Cash', 'initial_amount' => 0], ['name' => 'GCash', 'initial_amount' => 0], ['name' => 'Bank Transfer', 'initial_amount' => 0]];
         $paymentModeNames = array_map(function ($mode) {
             return is_array($mode) && isset($mode['name']) ? $mode['name'] : (is_string($mode) ? $mode : 'Unknown');
         }, $paymentModes);
 
+        $order->load(['items', 'invoice', 'payments']);
+
+        $itemsWithMaterials = $order->items()->with('service.inventoryItems:id')->get();
+        $orderItemMaterials = [];
+        $orderMaterialIds = [];
+
+        foreach ($itemsWithMaterials as $orderItem) {
+            $materialIds = $orderItem->service?->inventoryItems?->pluck('id')->values()->all() ?? [];
+            $orderItemMaterials[$orderItem->id] = $materialIds;
+            foreach ($materialIds as $materialId) {
+                $orderMaterialIds[] = $materialId;
+            }
+        }
+        $orderMaterialIds = array_values(array_unique($orderMaterialIds));
+
+        $wastes = $order->materialWastes()
+            ->with(['employee', 'logger:id,name'])
+            ->get();
+
+        $inventoryColumns = $isAdmin
+            ? ['id', 'name', 'form', 'stock', 'price', 'price_sqft']
+            : ['id', 'name', 'form', 'stock'];
+
         return Inertia::render('Orders/Edit', [
-            'order' => $order->load(['items', 'invoice', 'payments']),
+            'order' => $order,
             'customers' => Customer::orderBy('name')->get(),
             'employees' => Employee::orderBy('name')->get(),
             'services' => Service::withTrashed()->get(),
             'payment_modes' => $paymentModeNames,
+            'material_wastes' => $wastes->map(fn (MaterialWaste $waste) => $waste->toFrontendArray($isAdmin))->values()->all(),
+            'waste_summary' => [
+                'count' => $wastes->count(),
+                'total_cost' => $isAdmin ? round((float) $wastes->sum('total_cost'), 2) : null,
+            ],
+            'inventory_items' => InventoryItem::orderBy('name')->get($inventoryColumns),
+            'order_material_ids' => $orderMaterialIds,
+            'order_item_materials' => $orderItemMaterials,
+            'waste_reasons' => MaterialWaste::REASONS,
+            'can_manage_waste' => $isAdmin,
         ]);
     }
 

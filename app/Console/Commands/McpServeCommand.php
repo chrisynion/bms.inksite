@@ -223,6 +223,23 @@ class McpServeCommand extends Command
                 ],
             ],
             [
+                'name' => 'get_material_waste_report',
+                'description' => 'Get material waste and spoilage incidents, total waste cost, top wasted materials, breakdown by reason, and operator attribution for a date range.',
+                'inputSchema' => [
+                    'type' => 'object',
+                    'properties' => [
+                        'start_date' => [
+                            'type' => 'string',
+                            'description' => 'Start date in YYYY-MM-DD format (optional, defaults to start of current month).',
+                        ],
+                        'end_date' => [
+                            'type' => 'string',
+                            'description' => 'End date in YYYY-MM-DD format (optional, defaults to today).',
+                        ],
+                    ],
+                ],
+            ],
+            [
                 'name' => 'get_customer_insights',
                 'description' => 'Get top customers ranked by revenue paid and customers with the highest unpaid balances.',
                 'inputSchema' => [
@@ -294,6 +311,10 @@ class McpServeCommand extends Command
             ),
             'get_inventory_report' => $this->reporting->getInventoryReport(
                 isset($args['low_stock_threshold']) ? (int) $args['low_stock_threshold'] : 10
+            ),
+            'get_material_waste_report' => $this->reporting->getMaterialWasteReport(
+                $args['start_date'] ?? null,
+                $args['end_date'] ?? null
             ),
             'get_customer_insights' => $this->reporting->getCustomerInsights(
                 isset($args['limit']) ? (int) $args['limit'] : 10

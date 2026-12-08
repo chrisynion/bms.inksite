@@ -47,6 +47,11 @@ class Order extends Model
         return $this->hasMany(OrderPayment::class);
     }
 
+    public function materialWastes()
+    {
+        return $this->hasMany(MaterialWaste::class)->orderByDesc('waste_date')->orderByDesc('id');
+    }
+
     /**
      * Calculate the monetary discount amount for a given base amount.
      */
@@ -111,6 +116,7 @@ class Order extends Model
 
     /**
      * Restore any previously recorded inventory deductions for this order.
+     * Logged material waste is intentionally preserved on cancellation or re-sync.
      */
     public function restoreInventory(): void
     {
