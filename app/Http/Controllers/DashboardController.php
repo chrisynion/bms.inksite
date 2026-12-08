@@ -3,7 +3,6 @@
 namespace App\Http\Controllers;
 
 use App\Models\Customer;
-use App\Models\Employee;
 use App\Models\Equipment;
 use App\Models\InventoryItem;
 use App\Models\Order;
@@ -17,9 +16,7 @@ use Inertia\Inertia;
 
 class DashboardController extends Controller
 {
-    public function __construct(protected ReportingService $reporting)
-    {
-    }
+    public function __construct(protected ReportingService $reporting) {}
 
     public function index(Request $request)
     {
@@ -93,7 +90,7 @@ class DashboardController extends Controller
     private function resolvePaymentPeriod(Request $request, Carbon $now): array
     {
         $period = strtolower((string) $request->query('payment_period', 'today'));
-        if (!in_array($period, ['today', 'week', 'month', 'custom'], true)) {
+        if (! in_array($period, ['today', 'week', 'month', 'custom'], true)) {
             $period = 'today';
         }
 
@@ -114,7 +111,7 @@ class DashboardController extends Controller
                 if ($start->gt($end)) {
                     [$start, $end] = [$end->copy()->startOfDay(), $start->copy()->endOfDay()];
                 }
-                $label = $start->format('M j') . ' – ' . $end->format('M j, Y');
+                $label = $start->format('M j').' – '.$end->format('M j, Y');
             } catch (\Throwable $e) {
                 $period = 'today';
                 $start = $now->copy()->startOfDay();
@@ -147,7 +144,7 @@ class DashboardController extends Controller
                 $name = is_array($mode) && isset($mode['name'])
                     ? (string) $mode['name']
                     : (is_string($mode) ? $mode : null);
-                if ($name && !isset($modesMap[$name])) {
+                if ($name && ! isset($modesMap[$name])) {
                     $modesMap[$name] = [
                         'name' => $name,
                         'total' => 0.0,
@@ -170,7 +167,7 @@ class DashboardController extends Controller
 
         foreach ($periodRows as $row) {
             $name = (string) ($row->payment_mode ?: 'Cash');
-            if (!isset($modesMap[$name])) {
+            if (! isset($modesMap[$name])) {
                 $modesMap[$name] = [
                     'name' => $name,
                     'total' => 0.0,
@@ -190,7 +187,7 @@ class DashboardController extends Controller
 
         foreach ($allTimeRows as $row) {
             $name = (string) ($row->payment_mode ?: 'Cash');
-            if (!isset($modesMap[$name])) {
+            if (! isset($modesMap[$name])) {
                 $modesMap[$name] = [
                     'name' => $name,
                     'total' => 0.0,
@@ -233,6 +230,7 @@ class DashboardController extends Controller
             if ($b['name'] === $defaultMode) {
                 return 1;
             }
+
             return $b['all_time_total'] <=> $a['all_time_total'];
         });
 
@@ -263,7 +261,7 @@ class DashboardController extends Controller
 
         return [
             'period_label' => $now->format('F Y'),
-            'pipeline' => $this->buildPipelineReport($now, $startOfMonth, $prevStart, $prevEnd),
+            'pipeline' => $this->buildPipelineReport($now, $startOfMonth, $prevStart, $prevEnd, $isAdmin),
             'revenue' => $isAdmin ? $this->buildRevenueReport($now, $startOfMonth, $prevStart, $prevEnd) : null,
             'financial' => $isAdmin ? $this->buildFinancialReport($now, $startOfMonth, $accountBalances) : null,
             'operations' => $this->buildOperationsReport($now, $startOfMonth, $isAdmin),
@@ -275,11 +273,29 @@ class DashboardController extends Controller
     private function computeOrderAgeDays(Order $order, Carbon $now): int
     {
         $refDate = $order->order_date ?? $order->created_at;
-        if (!$refDate) {
+        if (! $refDate) {
             return 0;
         }
 
         return max(0, (int) Carbon::parse($refDate)->startOfDay()->diffInDays($now->copy()->startOfDay(), false));
+    }
+
+    private function computeOrderAgeHours(Order $order, Carbon $now): int
+    {
+        if ($order->order_date) {
+            $orderDate = Carbon::parse($order->order_date);
+            $refDateTime = $order->created_at && $orderDate->isSameDay($order->created_at)
+                ? $order->created_at
+                : $orderDate->startOfDay();
+        } else {
+            $refDateTime = $order->created_at;
+        }
+
+        if (! $refDateTime) {
+            return 0;
+        }
+
+        return max(0, (int) Carbon::parse($refDateTime)->diffInHours($now, false));
     }
 
     private function classifyJobHealth(string $status, int $ageDays): string
@@ -300,14 +316,14 @@ class DashboardController extends Controller
     private function worstHealth(?string $current, string $incoming): string
     {
         $rank = ['on' => 1, 'watch' => 2, 'over' => 3];
-        if (!$current || ($rank[$incoming] ?? 0) > ($rank[$current] ?? 0)) {
+        if (! $current || ($rank[$incoming] ?? 0) > ($rank[$current] ?? 0)) {
             return $incoming;
         }
 
         return $current;
     }
 
-    private function buildPipelineReport(Carbon $now, Carbon $startOfMonth, Carbon $prevStart, Carbon $prevEnd): array
+    private function buildPipelineReport(Carbon $now, Carbon $startOfMonth, Carbon $prevStart, Carbon $prevEnd, bool $isAdmin = false): array
     {
         $stageDefs = [
             'quote' => ['label' => 'Quote', 'weight' => 0.25],
@@ -316,7 +332,7 @@ class DashboardController extends Controller
             'ready' => ['label' => 'Ready', 'weight' => 0.95],
         ];
 
-        $openOrders = Order::with('customer')
+        $openOrders = Order::with(['customer', 'items.service.equipment'])
             ->whereIn('status', array_keys($stageDefs))
             ->get();
 
@@ -330,12 +346,25 @@ class DashboardController extends Controller
             $stageBuckets[$key] = ['key' => $key, 'label' => $meta['label'], 'value' => 0.0, 'count' => 0];
         }
 
+        $emptyStageCell = fn () => [
+            'value' => 0.0,
+            'count' => 0,
+            'health' => null,
+            'max_age_days' => 0,
+            'max_age_hours' => 0,
+            'status_subtitle' => '',
+            'order_ids' => [],
+            'order_numbers' => [],
+        ];
+
         $clientRows = [];
+        $categoryBuckets = [];
 
         foreach ($openOrders as $order) {
             $val = (float) ($order->order_total ?? 0);
             $status = $order->status;
             $ageDays = $this->computeOrderAgeDays($order, $now);
+            $ageHours = $this->computeOrderAgeHours($order, $now);
             $health = $this->classifyJobHealth($status, $ageDays);
 
             $totalValue += $val;
@@ -352,28 +381,100 @@ class DashboardController extends Controller
             $custId = $order->customer_id ?? 0;
             $custName = $order->customer?->name ?? 'Walk-in Client';
 
-            if (!isset($clientRows[$custId])) {
+            if (! isset($clientRows[$custId])) {
                 $clientRows[$custId] = [
                     'customer_id' => $custId,
                     'name' => $custName,
                     'total_value' => 0.0,
+                    'total_jobs' => 0,
                     'stages' => [
-                        'quote' => ['value' => 0.0, 'count' => 0, 'health' => null],
-                        'pending' => ['value' => 0.0, 'count' => 0, 'health' => null],
-                        'in_progress' => ['value' => 0.0, 'count' => 0, 'health' => null],
-                        'ready' => ['value' => 0.0, 'count' => 0, 'health' => null],
+                        'quote' => $emptyStageCell(),
+                        'pending' => $emptyStageCell(),
+                        'in_progress' => $emptyStageCell(),
+                        'ready' => $emptyStageCell(),
                     ],
                 ];
             }
 
             $clientRows[$custId]['total_value'] += $val;
-            $clientRows[$custId]['stages'][$status]['value'] += $val;
-            $clientRows[$custId]['stages'][$status]['count']++;
-            $clientRows[$custId]['stages'][$status]['health'] = $this->worstHealth(
-                $clientRows[$custId]['stages'][$status]['health'],
-                $health
-            );
+            $clientRows[$custId]['total_jobs']++;
+            $cell = &$clientRows[$custId]['stages'][$status];
+            $cell['value'] += $val;
+            $cell['count']++;
+            $cell['health'] = $this->worstHealth($cell['health'], $health);
+            $cell['max_age_days'] = max($cell['max_age_days'], $ageDays);
+            $cell['max_age_hours'] = max($cell['max_age_hours'], $ageHours);
+            if (count($cell['order_ids']) < 3) {
+                $cell['order_ids'][] = $order->id;
+                $cell['order_numbers'][] = $order->order_number ?: '#'.str_pad((string) $order->id, 4, '0', STR_PAD_LEFT);
+            }
+            unset($cell);
+
+            foreach ($order->items as $item) {
+                $catLabel = $item->service?->equipment?->first()?->name;
+                if (! $catLabel && is_array($item->service?->tags)) {
+                    foreach ($item->service->tags as $tag) {
+                        if (is_string($tag) && trim($tag) !== '') {
+                            $catLabel = trim($tag);
+                            break;
+                        }
+                    }
+                }
+                if (! $catLabel && $item->service?->name) {
+                    $catLabel = $item->service->name;
+                }
+                if (! $catLabel && is_string($item->description) && trim($item->description) !== '') {
+                    $trimmed = trim($item->description);
+                    $catLabel = mb_strlen($trimmed) > 28 ? mb_substr($trimmed, 0, 25).'...' : $trimmed;
+                }
+                if (! $catLabel) {
+                    $catLabel = 'Custom Print';
+                }
+
+                $itemRev = (float) ($item->total_price ?: ((float) $item->quantity * (float) $item->unit_price));
+                if (! isset($categoryBuckets[$catLabel])) {
+                    $categoryBuckets[$catLabel] = [
+                        'label' => $catLabel,
+                        'revenue' => 0.0,
+                        'order_ids' => [],
+                    ];
+                }
+                $categoryBuckets[$catLabel]['revenue'] += $itemRev;
+                $categoryBuckets[$catLabel]['order_ids'][$order->id] = true;
+            }
         }
+
+        foreach ($clientRows as &$clientRow) {
+            foreach ($clientRow['stages'] as $stageKey => &$stageCell) {
+                if ($stageCell['count'] <= 0) {
+                    continue;
+                }
+
+                $cellHealth = $stageCell['health'] ?? 'on';
+                $maxAgeDays = $stageCell['max_age_days'];
+                $maxAgeHours = $stageCell['max_age_hours'];
+
+                if ($cellHealth === 'over') {
+                    if ($maxAgeHours >= 144 && $maxAgeHours < 168) {
+                        $overdueHours = max(1, $maxAgeHours - 144);
+                        $stageCell['status_subtitle'] = "Overdue {$overdueHours}h";
+                    } else {
+                        $overdueDays = max(1, $maxAgeDays - 6);
+                        $stageCell['status_subtitle'] = "Overdue {$overdueDays}d";
+                    }
+                } elseif ($stageKey === 'ready') {
+                    $stageCell['status_subtitle'] = 'Ready for pickup';
+                } elseif ($cellHealth === 'watch') {
+                    $stageCell['status_subtitle'] = "Watch · {$maxAgeDays}d";
+                } elseif ($maxAgeDays === 0) {
+                    $stageCell['status_subtitle'] = 'Due today';
+                } else {
+                    $stageCell['status_subtitle'] = "{$maxAgeDays}d active";
+                }
+            }
+            unset($stageCell);
+        }
+        unset($clientRow);
 
         $stagesList = array_map(function ($bucket) use ($totalValue) {
             $bucket['pct'] = $totalValue > 0 ? round(($bucket['value'] / $totalValue) * 100) : 0;
@@ -385,7 +486,7 @@ class DashboardController extends Controller
 
         $clientsList = array_values($clientRows);
         usort($clientsList, fn ($a, $b) => $b['total_value'] <=> $a['total_value']);
-        $clientsList = array_slice($clientsList, 0, 6);
+        $clientsList = array_slice($clientsList, 0, 12);
 
         $thisMonthCreated = (float) Order::where('status', '!=', 'cancelled')
             ->whereBetween('order_date', [$startOfMonth->toDateString(), $now->toDateString()])
@@ -399,6 +500,270 @@ class DashboardController extends Controller
             ? round((($thisMonthCreated - $prevMonthCreated) / $prevMonthCreated) * 100)
             : null;
 
+        // 7-Day Revenue vs. Job Volume (grouped in PHP for MySQL + SQLite parity)
+        $fourteenDaysStart = $now->copy()->subDays(13)->toDateString();
+        $todayDateStr = $now->toDateString();
+
+        $payments14d = $isAdmin
+            ? OrderPayment::whereHas('order', fn ($q) => $q->where('status', '!=', 'cancelled'))
+                ->whereDate('payment_date', '>=', $fourteenDaysStart)
+                ->whereDate('payment_date', '<=', $todayDateStr)
+                ->get(['amount', 'payment_date'])
+            : collect();
+
+        $revenueByDay = [];
+        foreach ($payments14d as $payment) {
+            if (! $payment->payment_date) {
+                continue;
+            }
+            $dateKey = Carbon::parse($payment->payment_date)->toDateString();
+            $revenueByDay[$dateKey] = ($revenueByDay[$dateKey] ?? 0.0) + (float) $payment->amount;
+        }
+
+        $completed14d = Order::where('status', 'completed')
+            ->where('updated_at', '>=', $now->copy()->subDays(13)->startOfDay())
+            ->where('updated_at', '<=', $now->copy()->endOfDay())
+            ->get(['id', 'updated_at']);
+
+        $completedByDay = [];
+        foreach ($completed14d as $ord) {
+            if (! $ord->updated_at) {
+                continue;
+            }
+            $dateKey = $ord->updated_at->toDateString();
+            $completedByDay[$dateKey] = ($completedByDay[$dateKey] ?? 0) + 1;
+        }
+
+        $revenueVolume7d = [];
+        $hasRealRevenueVolume7d = false;
+        for ($i = 6; $i >= 0; $i--) {
+            $day = $now->copy()->subDays($i);
+            $dateStr = $day->toDateString();
+            $dayRev = (float) ($revenueByDay[$dateStr] ?? 0.0);
+            $dayJobs = (int) ($completedByDay[$dateStr] ?? 0);
+            if (($isAdmin && $dayRev > 0) || $dayJobs > 0) {
+                $hasRealRevenueVolume7d = true;
+            }
+            $revenueVolume7d[] = [
+                'date' => $dateStr,
+                'label' => $day->format('D'),
+                'full_label' => $day->format('M j'),
+                'revenue' => $isAdmin ? round($dayRev, 2) : null,
+                'jobs' => $dayJobs,
+            ];
+        }
+
+        // Top KPI Summary Strip metrics
+        $orders14d = Order::where('status', '!=', 'cancelled')
+            ->where(function ($q) use ($fourteenDaysStart, $todayDateStr, $now) {
+                $q->whereBetween('order_date', [$fourteenDaysStart, $todayDateStr])
+                    ->orWhere(function ($sub) use ($now) {
+                        $sub->whereNull('order_date')
+                            ->where('created_at', '>=', $now->copy()->subDays(13)->startOfDay());
+                    });
+            })
+            ->get(['id', 'order_date', 'created_at', 'order_total']);
+
+        $createdValByDay = [];
+        $createdCountByDay = [];
+        foreach ($orders14d as $ord) {
+            $ref = $ord->order_date ?? $ord->created_at;
+            if (! $ref) {
+                continue;
+            }
+            $dateKey = Carbon::parse($ref)->toDateString();
+            $createdValByDay[$dateKey] = ($createdValByDay[$dateKey] ?? 0.0) + (float) ($ord->order_total ?? 0);
+            $createdCountByDay[$dateKey] = ($createdCountByDay[$dateKey] ?? 0) + 1;
+        }
+
+        $curr7dPipeline = 0.0;
+        $prev7dPipeline = 0.0;
+        $activePipelineSparkline = [];
+        $curr7dRevMetric = 0.0;
+        $prev7dRevMetric = 0.0;
+        $dailyRevSparkline = [];
+
+        for ($i = 13; $i >= 0; $i--) {
+            $dateStr = $now->copy()->subDays($i)->toDateString();
+            $pipelineMetric = $isAdmin
+                ? (float) ($createdValByDay[$dateStr] ?? 0.0)
+                : (float) ($createdCountByDay[$dateStr] ?? 0);
+            $revMetric = $isAdmin
+                ? (float) ($revenueByDay[$dateStr] ?? 0.0)
+                : (float) ($completedByDay[$dateStr] ?? 0);
+
+            if ($i <= 6) {
+                $curr7dPipeline += $pipelineMetric;
+                $curr7dRevMetric += $revMetric;
+                $activePipelineSparkline[] = round($pipelineMetric, 2);
+                $dailyRevSparkline[] = round($revMetric, 2);
+            } else {
+                $prev7dPipeline += $pipelineMetric;
+                $prev7dRevMetric += $revMetric;
+            }
+        }
+
+        $activePipelineDeltaPct = $prev7dPipeline > 0
+            ? round((($curr7dPipeline - $prev7dPipeline) / $prev7dPipeline) * 100, 1)
+            : null;
+
+        $dailyRevDeltaPct = $prev7dRevMetric > 0
+            ? round((($curr7dRevMetric - $prev7dRevMetric) / $prev7dRevMetric) * 100, 1)
+            : null;
+
+        // Average Turnaround Time (completed orders over last 30 days)
+        $completed30d = Order::where('status', 'completed')
+            ->where('updated_at', '>=', $now->copy()->subDays(29)->startOfDay())
+            ->where('updated_at', '<=', $now->copy()->endOfDay())
+            ->get(['id', 'order_date', 'created_at', 'updated_at']);
+
+        $turnaroundAllHours = [];
+        $turnaroundHoursByDay = [];
+        $turnaroundCurr7d = [];
+        $turnaroundPrev7d = [];
+        $sevenDaysStartBoundary = $now->copy()->subDays(6)->startOfDay();
+        $fourteenDaysStartBoundary = $now->copy()->subDays(13)->startOfDay();
+
+        foreach ($completed30d as $ord) {
+            if (! $ord->updated_at) {
+                continue;
+            }
+            if ($ord->order_date) {
+                $orderDate = Carbon::parse($ord->order_date);
+                $startAt = $ord->created_at && $orderDate->isSameDay($ord->created_at)
+                    ? $ord->created_at
+                    : $orderDate->startOfDay();
+            } else {
+                $startAt = $ord->created_at ?? $ord->updated_at;
+            }
+
+            $hours = max(1, (int) Carbon::parse($startAt)->diffInHours($ord->updated_at, false));
+            $turnaroundAllHours[] = $hours;
+            $dayKey = $ord->updated_at->toDateString();
+            $turnaroundHoursByDay[$dayKey][] = $hours;
+
+            if ($ord->updated_at->gte($sevenDaysStartBoundary)) {
+                $turnaroundCurr7d[] = $hours;
+            } elseif ($ord->updated_at->gte($fourteenDaysStartBoundary)) {
+                $turnaroundPrev7d[] = $hours;
+            }
+        }
+
+        $hasTurnaroundData = count($turnaroundAllHours) > 0;
+        $avgTurnaroundHours = $hasTurnaroundData
+            ? round(array_sum($turnaroundAllHours) / count($turnaroundAllHours), 1)
+            : null;
+        $avgTurnaroundDays = $avgTurnaroundHours !== null
+            ? round($avgTurnaroundHours / 24, 1)
+            : null;
+
+        $turnaroundDeltaPct = null;
+        if (count($turnaroundCurr7d) > 0 && count($turnaroundPrev7d) > 0) {
+            $currAvg = array_sum($turnaroundCurr7d) / count($turnaroundCurr7d);
+            $prevAvg = array_sum($turnaroundPrev7d) / count($turnaroundPrev7d);
+            if ($prevAvg > 0) {
+                $turnaroundDeltaPct = round((($currAvg - $prevAvg) / $prevAvg) * 100, 1);
+            }
+        }
+
+        $turnaroundSparkline = [];
+        if ($hasTurnaroundData) {
+            for ($i = 6; $i >= 0; $i--) {
+                $dayKey = $now->copy()->subDays($i)->toDateString();
+                $dayList = $turnaroundHoursByDay[$dayKey] ?? [];
+                $turnaroundSparkline[] = count($dayList) > 0
+                    ? round(array_sum($dayList) / count($dayList), 1)
+                    : $avgTurnaroundHours;
+            }
+        }
+
+        // Overdue Jobs 7-day trend
+        $sevenDaysAgoStart = $now->copy()->subDays(7)->startOfDay();
+        $prevOverdueCount = 0;
+        foreach ($openOrders as $order) {
+            if ($order->status === 'ready' || $order->status === 'completed') {
+                continue;
+            }
+            $ref = $order->order_date ?? $order->created_at;
+            if (! $ref) {
+                continue;
+            }
+            $refStart = Carbon::parse($ref)->startOfDay();
+            if ($refStart->lte($sevenDaysAgoStart) && $refStart->diffInDays($sevenDaysAgoStart, false) >= 7) {
+                $prevOverdueCount++;
+            }
+        }
+
+        $overdueSparkline = [];
+        for ($i = 6; $i >= 0; $i--) {
+            $dayStart = $now->copy()->subDays($i)->startOfDay();
+            $dayOverdue = 0;
+            foreach ($openOrders as $order) {
+                if ($order->status === 'ready' || $order->status === 'completed') {
+                    continue;
+                }
+                $ref = $order->order_date ?? $order->created_at;
+                if (! $ref) {
+                    continue;
+                }
+                $refStart = Carbon::parse($ref)->startOfDay();
+                if ($refStart->lte($dayStart) && $refStart->diffInDays($dayStart, false) >= 7) {
+                    $dayOverdue++;
+                }
+            }
+            $overdueSparkline[] = $dayOverdue;
+        }
+
+        $overdueDeltaPct = $prevOverdueCount > 0
+            ? round((($atRiskCount - $prevOverdueCount) / $prevOverdueCount) * 100, 1)
+            : null;
+
+        // Print Category / Machine Breakdown
+        $categoryList = array_values($categoryBuckets);
+        usort($categoryList, function ($a, $b) {
+            $revCmp = $b['revenue'] <=> $a['revenue'];
+
+            return $revCmp !== 0 ? $revCmp : count($b['order_ids']) <=> count($a['order_ids']);
+        });
+
+        if (count($categoryList) > 4) {
+            $topFourCats = array_slice($categoryList, 0, 4);
+            $otherCats = array_slice($categoryList, 4);
+            $otherOrderIds = [];
+            $otherRevenue = 0.0;
+            foreach ($otherCats as $cat) {
+                $otherRevenue += $cat['revenue'];
+                $otherOrderIds += $cat['order_ids'];
+            }
+            $topFourCats[] = [
+                'label' => 'Other Print Jobs',
+                'revenue' => $otherRevenue,
+                'order_ids' => $otherOrderIds,
+            ];
+            $categoryList = $topFourCats;
+        }
+
+        $totalCatRevenue = array_sum(array_column($categoryList, 'revenue'));
+        $totalCatJobs = array_sum(array_map(fn ($c) => count($c['order_ids']), $categoryList));
+
+        $categoryBreakdown = array_map(function ($cat) use ($totalCatRevenue, $totalCatJobs, $isAdmin) {
+            $jobsCount = count($cat['order_ids']);
+            if ($totalCatRevenue > 0) {
+                $pct = (int) round(($cat['revenue'] / $totalCatRevenue) * 100);
+            } elseif ($totalCatJobs > 0) {
+                $pct = (int) round(($jobsCount / $totalCatJobs) * 100);
+            } else {
+                $pct = 0;
+            }
+
+            return [
+                'label' => $cat['label'],
+                'revenue' => $isAdmin ? round($cat['revenue'], 2) : null,
+                'jobs_count' => $jobsCount,
+                'pct' => $pct,
+            ];
+        }, $categoryList);
+
         return [
             'total_value' => $totalValue,
             'open_jobs_count' => $openOrders->count(),
@@ -409,6 +774,37 @@ class DashboardController extends Controller
             'vs_last_month_pct' => $vsLastMonthPct,
             'stages' => $stagesList,
             'clients' => $clientsList,
+            'kpis' => [
+                'active_pipeline' => [
+                    'value' => $isAdmin ? round($totalValue, 2) : null,
+                    'open_jobs_count' => $openOrders->count(),
+                    'delta_pct' => $activePipelineDeltaPct,
+                    'sparkline' => $activePipelineSparkline,
+                ],
+                'daily_revenue' => [
+                    'value' => $isAdmin ? round((float) ($revenueByDay[$todayDateStr] ?? 0.0), 2) : null,
+                    'completed_today_count' => (int) ($completedByDay[$todayDateStr] ?? 0),
+                    'delta_pct' => $dailyRevDeltaPct,
+                    'sparkline' => $dailyRevSparkline,
+                ],
+                'avg_turnaround' => [
+                    'avg_hours' => $avgTurnaroundHours,
+                    'avg_days' => $avgTurnaroundDays,
+                    'has_real_data' => $hasTurnaroundData,
+                    'delta_pct' => $turnaroundDeltaPct,
+                    'sparkline' => $turnaroundSparkline,
+                ],
+                'overdue_jobs' => [
+                    'count' => $atRiskCount,
+                    'value' => $isAdmin ? round($atRiskValue, 2) : null,
+                    'delta_pct' => $overdueDeltaPct,
+                    'sparkline' => $overdueSparkline,
+                ],
+            ],
+            'revenue_volume_7d' => $revenueVolume7d,
+            'has_real_revenue_volume_7d' => $hasRealRevenueVolume7d,
+            'category_breakdown' => $categoryBreakdown,
+            'has_real_category_breakdown' => count($categoryBreakdown) > 0,
         ];
     }
 
