@@ -133,11 +133,11 @@ export default function AuthenticatedLayout({ header, children }) {
     };
 
     return (
-        <div className="flex min-h-screen bg-slate-50 text-slate-900 dark:bg-slate-950 dark:text-slate-100">
+        <div className="flex min-h-screen bg-slate-50 text-slate-900 dark:bg-slate-950 dark:text-slate-100 print:block print:min-h-0 print:!bg-transparent print:!text-black">
             {/* Desktop Collapsible Left Sidebar */}
             <aside
                 aria-label="Primary navigation"
-                className={`hidden shrink-0 border-r border-slate-200 bg-white transition-[width] duration-150 lg:flex lg:flex-col dark:border-slate-800 dark:bg-slate-900 ${
+                className={`hidden shrink-0 border-r border-slate-200 bg-white transition-[width] duration-150 lg:flex lg:flex-col print:hidden dark:border-slate-800 dark:bg-slate-900 ${
                     sidebarCollapsed ? 'w-[68px]' : 'w-60'
                 }`}
             >
@@ -274,7 +274,7 @@ export default function AuthenticatedLayout({ header, children }) {
             {/* Right Main Column */}
             <div className="flex min-w-0 flex-1 flex-col">
                 {/* Sticky Top Bar */}
-                <header className="sticky top-0 z-30 h-14 border-b border-slate-200 bg-white/95 backdrop-blur-sm dark:border-slate-800 dark:bg-slate-900/95">
+                <header className="sticky top-0 z-30 h-14 border-b border-slate-200 bg-white/95 backdrop-blur-sm print:hidden dark:border-slate-800 dark:bg-slate-900/95">
                     <div className="flex h-full items-center justify-between gap-3 px-4 sm:px-6 lg:px-8">
                         {/* Left: Mobile Drawer Trigger + Mobile Brand */}
                         <div className="flex items-center gap-2 lg:hidden">
@@ -493,7 +493,7 @@ export default function AuthenticatedLayout({ header, children }) {
 
                 {/* Optional Page Subheader (used by non-Dashboard pages) */}
                 {header && (
-                    <div className="border-b border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900">
+                    <div className="border-b border-slate-200 bg-white print:hidden dark:border-slate-800 dark:bg-slate-900">
                         <div className="mx-auto max-w-7xl px-4 py-4 sm:px-6 lg:px-8">
                             {header}
                         </div>

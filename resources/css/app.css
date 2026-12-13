@@ -37,3 +37,22 @@ dialog::backdrop {
     overflow: hidden;
     overscroll-behavior: contain;
 }
+
+@media print {
+    :root,
+    :root.dark,
+    :root:has(> head > meta[name="color-scheme"][content="dark"]) {
+        color-scheme: only light !important;
+        --accent-color: var(--color-accent-light);
+        accent-color: var(--accent-color);
+        background-color: #ffffff !important;
+        background-image: none !important;
+        color: #000000 !important;
+    }
+
+    body {
+        background-color: transparent !important;
+        background-image: none !important;
+        color: #000000 !important;
+    }
+}

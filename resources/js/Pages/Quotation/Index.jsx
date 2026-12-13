@@ -202,7 +202,21 @@ export default function QuotationIndex({ auth, dbSettings }) {
                             size: A4;
                             margin: 0; /* Background can now fill the whole page */
                         }
-                        html, body {
+                        html {
+                            color-scheme: only light !important;
+                            background-color: #ffffff !important;
+                            background-image: none !important;
+                            color: #000000 !important;
+                            margin: 0 !important;
+                            padding: 0 !important;
+                            width: 100% !important;
+                            -webkit-print-color-adjust: exact !important;
+                            print-color-adjust: exact !important;
+                        }
+                        body {
+                            background-color: transparent !important;
+                            background-image: none !important;
+                            color: #000000 !important;
                             margin: 0 !important;
                             padding: 0 !important;
                             width: 100% !important;
@@ -223,6 +237,8 @@ export default function QuotationIndex({ auth, dbSettings }) {
                             box-shadow: none !important;
                             border: none !important;
                             background-color: transparent !important;
+                            color: #000000 !important;
+                            color-scheme: only light !important;
                             -webkit-print-color-adjust: exact;
                             print-color-adjust: exact;
                         }
@@ -232,7 +248,7 @@ export default function QuotationIndex({ auth, dbSettings }) {
                             left: 0 !important;
                             width: 100% !important;
                             height: 100% !important;
-                            z-index: -1 !important;
+                            z-index: 0 !important;
                             visibility: visible !important;
                         }
                     }
@@ -357,6 +373,7 @@ export default function QuotationIndex({ auth, dbSettings }) {
                                 padding: '15mm 20mm',
                                 backgroundColor: '#ffffff',
                                 color: '#000000',
+                                colorScheme: 'only light',
                                 fontFamily: 'Arial, sans-serif'
                             }}
                         >
