@@ -1,6 +1,7 @@
 import React, { useState, useRef } from 'react';
 import AuthenticatedLayout from '@/Layouts/AuthenticatedLayout';
-import { Head, useForm, router } from '@inertiajs/react';
+import { Head, router } from '@inertiajs/react';
+import { calculateOptionsTotal, formatQuotationPrice } from '@/utils/quotationTotal';
 
 export default function QuotationIndex({ auth, dbSettings }) {
     const printRef = useRef();
@@ -11,8 +12,7 @@ export default function QuotationIndex({ auth, dbSettings }) {
     // We'll use this for file uploads specifically
     const [logoFile, setLogoFile] = useState(null);
     const [bgFile, setBgFile] = useState(null);
-
-    const { post, processing } = useForm();
+    const [isSaving, setIsSaving] = useState(false);
 
     const [formData, setFormData] = useState(() => {
         const savedData = localStorage.getItem('quotation_form_data');
@@ -29,7 +29,10 @@ export default function QuotationIndex({ auth, dbSettings }) {
                 { id: 3, description: 'Option C: Sticker on Single Layer Acrylic Lighted Box', price: '₱21,000' },
                 { id: 4, description: 'Option D: Sticker on Single Layer Acrylic Non-lighted Panel', price: '₱17,000' },
             ],
-            tableFooterNote: dbSettings?.tableFooterNote || 'Mockups are attached to this document.',
+            showTotalPrice: dbSettings?.showTotalPrice ?? true,
+            totalPriceLabel: dbSettings?.totalPriceLabel ?? 'Total Price:',
+            totalPrice: dbSettings?.totalPrice ?? '',
+            tableFooterNote: dbSettings?.tableFooterNote ?? 'Mockups are attached to this document.',
             inclusionsTitle: dbSettings?.inclusionsTitle || 'INCLUSIONS:',
             inclusions: dbSettings?.inclusions || [
                 { id: 1, text: 'Free delivery.' },
@@ -48,9 +51,13 @@ export default function QuotationIndex({ auth, dbSettings }) {
         };
 
         // Only use localStorage if we don't have server settings
-        if (savedData && !dbSettings?.companyDetails) { 
-            const parsed = JSON.parse(savedData);
-            return { ...defaultData, ...parsed, dateIssued: today };
+        if (savedData && !dbSettings?.companyDetails) {
+            try {
+                const parsed = JSON.parse(savedData);
+                return { ...defaultData, ...parsed, dateIssued: today };
+            } catch {
+                return defaultData;
+            }
         }
         return defaultData;
     });
@@ -71,9 +78,12 @@ export default function QuotationIndex({ auth, dbSettings }) {
                 inclusions: dbSettings.inclusions || prev.inclusions,
                 termsTitle: dbSettings.termsTitle || prev.termsTitle,
                 terms: dbSettings.terms || prev.terms,
-                tableFooterNote: dbSettings.tableFooterNote || prev.tableFooterNote,
+                tableFooterNote: dbSettings.tableFooterNote ?? prev.tableFooterNote,
                 tableTitle: dbSettings.tableTitle || prev.tableTitle,
                 tableOptions: dbSettings.tableOptions || prev.tableOptions,
+                showTotalPrice: dbSettings.showTotalPrice ?? prev.showTotalPrice,
+                totalPriceLabel: dbSettings.totalPriceLabel ?? prev.totalPriceLabel,
+                totalPrice: dbSettings.totalPrice ?? prev.totalPrice,
             }));
         }
     }, [dbSettings]);
@@ -116,7 +126,10 @@ export default function QuotationIndex({ auth, dbSettings }) {
             termsTitle: formData.termsTitle,
             terms: formData.terms,
             tableFooterNote: formData.tableFooterNote,
-            tableTitle: formData.tableTitle
+            tableTitle: formData.tableTitle,
+            showTotalPrice: formData.showTotalPrice,
+            totalPriceLabel: formData.totalPriceLabel,
+            totalPrice: formData.totalPrice,
         }));
     }, [formData]);
 
@@ -129,6 +142,8 @@ export default function QuotationIndex({ auth, dbSettings }) {
         
         router.post(route('quotation.settings.update'), payload, {
             forceFormData: true,
+            onStart: () => setIsSaving(true),
+            onFinish: () => setIsSaving(false),
             onSuccess: () => {
                 alert('Settings saved to system successfully! These will now be the defaults for everyone.');
                 setLogoFile(null);
@@ -136,6 +151,9 @@ export default function QuotationIndex({ auth, dbSettings }) {
             },
         });
     };
+
+    const autoCalculatedTotal = formatQuotationPrice(calculateOptionsTotal(formData.tableOptions));
+    const displayedTotalPrice = formData.totalPrice.trim() !== '' ? formData.totalPrice : autoCalculatedTotal;
 
     const handlePrint = () => {
         window.print();
@@ -183,6 +201,7 @@ export default function QuotationIndex({ auth, dbSettings }) {
                 <div className="flex justify-between items-center">
                     <h2 className="text-xl font-semibold leading-tight text-gray-800 dark:text-gray-200 print:hidden">Quotation Generator</h2>
                     <button 
+                        type="button"
                         onClick={handlePrint}
                         className="bg-indigo-600 hover:bg-indigo-700 text-white font-bold py-2 px-6 rounded-full shadow-lg transition-all duration-200 flex items-center gap-2 print:hidden transform hover:scale-105 active:scale-95"
                     >
@@ -268,7 +287,7 @@ export default function QuotationIndex({ auth, dbSettings }) {
                             <div>
                                 <label className="block text-sm font-medium text-gray-700 dark:text-gray-300">Background Image</label>
                                 <input type="file" accept="image/*" onChange={(e) => handleFileChange(e, setBgImage, setBgFile)} className="mt-1 block w-full text-sm text-gray-900 border border-gray-300 rounded-lg cursor-pointer bg-gray-50 dark:text-gray-400 focus:outline-none dark:bg-gray-700 dark:border-gray-600 dark:placeholder-gray-400" />
-                                <button onClick={() => setBgImage('')} className="text-sm text-red-500 mt-1">Clear Background</button>
+                                <button type="button" onClick={() => setBgImage('')} className="text-sm text-red-500 mt-1">Clear Background</button>
                             </div>
 
                             <div>
@@ -289,19 +308,99 @@ export default function QuotationIndex({ auth, dbSettings }) {
                             <hr className="my-4 border-gray-300 dark:border-gray-600"/>
 
                             <div>
-                                <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">Table Options</label>
-                                <input type="text" name="tableTitle" value={formData.tableTitle} onChange={handleChange} className="mb-2 block w-full rounded-md border-gray-300 shadow-sm focus:border-indigo-500 focus:ring-indigo-500 dark:bg-gray-700 dark:border-gray-600 dark:text-white" placeholder="Table Title" />
+                                <label htmlFor="table-title" className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">Table Options</label>
+                                <input id="table-title" type="text" name="tableTitle" value={formData.tableTitle} onChange={handleChange} className="mb-2 block w-full rounded-md border-gray-300 shadow-sm focus:border-indigo-500 focus:ring-indigo-500 dark:bg-gray-700 dark:border-gray-600 dark:text-white" placeholder="Table Title" />
                                 
                                 {formData.tableOptions.map((opt, index) => (
                                     <div key={opt.id} className="flex gap-2 mb-2 items-center">
-                                        <input type="text" value={opt.description} onChange={(e) => handleArrayChange(index, 'description', e.target.value, 'tableOptions')} className="flex-1 rounded-md border-gray-300 shadow-sm focus:border-indigo-500 focus:ring-indigo-500 dark:bg-gray-700 dark:border-gray-600 dark:text-white text-sm" placeholder="Description" />
-                                        <input type="text" value={opt.price} onChange={(e) => handleArrayChange(index, 'price', e.target.value, 'tableOptions')} className="w-24 rounded-md border-gray-300 shadow-sm focus:border-indigo-500 focus:ring-indigo-500 dark:bg-gray-700 dark:border-gray-600 dark:text-white text-sm" placeholder="Price" />
-                                        <button onClick={() => removeArrayItem(index, 'tableOptions')} className="text-red-500 hover:text-red-700">&times;</button>
+                                        <input type="text" aria-label={`Option ${index + 1} description`} value={opt.description} onChange={(e) => handleArrayChange(index, 'description', e.target.value, 'tableOptions')} className="flex-1 rounded-md border-gray-300 shadow-sm focus:border-indigo-500 focus:ring-indigo-500 dark:bg-gray-700 dark:border-gray-600 dark:text-white text-sm" placeholder="Description" />
+                                        <input type="text" aria-label={`Option ${index + 1} price`} value={opt.price} onChange={(e) => handleArrayChange(index, 'price', e.target.value, 'tableOptions')} className="w-24 rounded-md border-gray-300 shadow-sm focus:border-indigo-500 focus:ring-indigo-500 dark:bg-gray-700 dark:border-gray-600 dark:text-white text-sm" placeholder="Price" />
+                                        <button type="button" aria-label={`Remove option ${index + 1}`} onClick={() => removeArrayItem(index, 'tableOptions')} className="text-red-500 hover:text-red-700">&times;</button>
                                     </div>
                                 ))}
-                                <button onClick={() => addArrayItem('tableOptions', { description: '', price: '' })} className="text-sm text-indigo-600 hover:text-indigo-800 dark:text-indigo-400">+ Add Option</button>
-                                
-                                <input type="text" name="tableFooterNote" value={formData.tableFooterNote} onChange={handleChange} className="mt-2 block w-full rounded-md border-gray-300 shadow-sm focus:border-indigo-500 focus:ring-indigo-500 dark:bg-gray-700 dark:border-gray-600 dark:text-white text-sm" placeholder="Footer Note" />
+                                <button type="button" onClick={() => addArrayItem('tableOptions', { description: '', price: '' })} className="text-sm text-indigo-600 hover:text-indigo-800 dark:text-indigo-400">+ Add Option</button>
+
+                                <div className="mt-3 rounded-md border border-gray-200 bg-gray-50 p-3 dark:border-gray-600 dark:bg-gray-700/50 space-y-3">
+                                    <div className="flex items-center justify-between gap-2">
+                                        <div className="flex items-center gap-2">
+                                            <input
+                                                id="show-total-price"
+                                                name="showTotalPrice"
+                                                type="checkbox"
+                                                checked={formData.showTotalPrice}
+                                                onChange={(e) => setFormData((prev) => ({ ...prev, showTotalPrice: e.target.checked }))}
+                                                className="h-4 w-4 rounded border-gray-300 text-indigo-600 focus:ring-indigo-500 dark:border-gray-500 dark:bg-gray-700"
+                                            />
+                                            <label htmlFor="show-total-price" className="text-sm font-medium text-gray-700 dark:text-gray-200">
+                                                Show Total Price Row
+                                            </label>
+                                        </div>
+                                        {formData.showTotalPrice && formData.totalPrice.trim() !== '' && (
+                                            <button
+                                                type="button"
+                                                onClick={() => setFormData((prev) => ({ ...prev, totalPrice: '' }))}
+                                                className="text-xs font-medium text-indigo-600 hover:text-indigo-800 dark:text-indigo-400"
+                                            >
+                                                Use auto-sum
+                                            </button>
+                                        )}
+                                    </div>
+
+                                    {formData.showTotalPrice && (
+                                        <div className="space-y-2">
+                                            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                                                <div>
+                                                    <label htmlFor="total-price-label" className="block text-xs font-medium text-gray-600 dark:text-gray-300">
+                                                        Total Label
+                                                    </label>
+                                                    <input
+                                                        id="total-price-label"
+                                                        type="text"
+                                                        name="totalPriceLabel"
+                                                        value={formData.totalPriceLabel}
+                                                        onChange={handleChange}
+                                                        className="mt-1 block w-full rounded-md border-gray-300 text-sm shadow-sm focus:border-indigo-500 focus:ring-indigo-500 dark:border-gray-600 dark:bg-gray-700 dark:text-white"
+                                                    />
+                                                </div>
+                                                <div>
+                                                    <label htmlFor="total-price-value" className="block text-xs font-medium text-gray-600 dark:text-gray-300">
+                                                        Total Amount
+                                                    </label>
+                                                    <input
+                                                        id="total-price-value"
+                                                        type="text"
+                                                        name="totalPrice"
+                                                        value={formData.totalPrice}
+                                                        onChange={handleChange}
+                                                        placeholder={autoCalculatedTotal}
+                                                        aria-describedby="total-price-help"
+                                                        className="mt-1 block w-full rounded-md border-gray-300 text-sm shadow-sm focus:border-indigo-500 focus:ring-indigo-500 dark:border-gray-600 dark:bg-gray-700 dark:text-white"
+                                                    />
+                                                </div>
+                                            </div>
+                                            <p id="total-price-help" className="text-xs text-gray-500 dark:text-gray-400">
+                                                {formData.totalPrice.trim() === ''
+                                                    ? `Auto-calculated from item prices (${autoCalculatedTotal}). Type a value to override.`
+                                                    : `Custom total shown. Auto-sum from prices: ${autoCalculatedTotal}`}
+                                            </p>
+                                        </div>
+                                    )}
+                                </div>
+
+                                <div className="mt-3">
+                                    <label htmlFor="table-footer-note" className="block text-xs font-medium text-gray-600 dark:text-gray-300">
+                                        Footer Note
+                                    </label>
+                                    <input
+                                        id="table-footer-note"
+                                        type="text"
+                                        name="tableFooterNote"
+                                        value={formData.tableFooterNote}
+                                        onChange={handleChange}
+                                        className="mt-1 block w-full rounded-md border-gray-300 shadow-sm focus:border-indigo-500 focus:ring-indigo-500 dark:bg-gray-700 dark:border-gray-600 dark:text-white text-sm"
+                                        placeholder="Footer Note"
+                                    />
+                                </div>
                             </div>
 
                             <hr className="my-4 border-gray-300 dark:border-gray-600"/>
@@ -311,11 +410,11 @@ export default function QuotationIndex({ auth, dbSettings }) {
                                 <input type="text" name="inclusionsTitle" value={formData.inclusionsTitle} onChange={handleChange} className="mb-2 block w-full rounded-md border-gray-300 shadow-sm focus:border-indigo-500 focus:ring-indigo-500 dark:bg-gray-700 dark:border-gray-600 dark:text-white" placeholder="Title" />
                                 {formData.inclusions.map((item, index) => (
                                     <div key={item.id} className="flex gap-2 mb-2 items-center">
-                                        <input type="text" value={item.text} onChange={(e) => handleArrayChange(index, 'text', e.target.value, 'inclusions')} className="flex-1 rounded-md border-gray-300 shadow-sm focus:border-indigo-500 focus:ring-indigo-500 dark:bg-gray-700 dark:border-gray-600 dark:text-white text-sm" />
-                                        <button onClick={() => removeArrayItem(index, 'inclusions')} className="text-red-500 hover:text-red-700">&times;</button>
+                                        <input type="text" aria-label={`Inclusion ${index + 1}`} value={item.text} onChange={(e) => handleArrayChange(index, 'text', e.target.value, 'inclusions')} className="flex-1 rounded-md border-gray-300 shadow-sm focus:border-indigo-500 focus:ring-indigo-500 dark:bg-gray-700 dark:border-gray-600 dark:text-white text-sm" />
+                                        <button type="button" aria-label={`Remove inclusion ${index + 1}`} onClick={() => removeArrayItem(index, 'inclusions')} className="text-red-500 hover:text-red-700">&times;</button>
                                     </div>
                                 ))}
-                                <button onClick={() => addArrayItem('inclusions', { text: '' })} className="text-sm text-indigo-600 hover:text-indigo-800 dark:text-indigo-400">+ Add Inclusion</button>
+                                <button type="button" onClick={() => addArrayItem('inclusions', { text: '' })} className="text-sm text-indigo-600 hover:text-indigo-800 dark:text-indigo-400">+ Add Inclusion</button>
                             </div>
 
                             <hr className="my-4 border-gray-300 dark:border-gray-600"/>
@@ -325,11 +424,11 @@ export default function QuotationIndex({ auth, dbSettings }) {
                                 <input type="text" name="termsTitle" value={formData.termsTitle} onChange={handleChange} className="mb-2 block w-full rounded-md border-gray-300 shadow-sm focus:border-indigo-500 focus:ring-indigo-500 dark:bg-gray-700 dark:border-gray-600 dark:text-white" placeholder="Title" />
                                 {formData.terms.map((item, index) => (
                                     <div key={item.id} className="flex gap-2 mb-2 items-center">
-                                        <input type="text" value={item.text} onChange={(e) => handleArrayChange(index, 'text', e.target.value, 'terms')} className="flex-1 rounded-md border-gray-300 shadow-sm focus:border-indigo-500 focus:ring-indigo-500 dark:bg-gray-700 dark:border-gray-600 dark:text-white text-sm" />
-                                        <button onClick={() => removeArrayItem(index, 'terms')} className="text-red-500 hover:text-red-700">&times;</button>
+                                        <input type="text" aria-label={`Term ${index + 1}`} value={item.text} onChange={(e) => handleArrayChange(index, 'text', e.target.value, 'terms')} className="flex-1 rounded-md border-gray-300 shadow-sm focus:border-indigo-500 focus:ring-indigo-500 dark:bg-gray-700 dark:border-gray-600 dark:text-white text-sm" />
+                                        <button type="button" aria-label={`Remove term ${index + 1}`} onClick={() => removeArrayItem(index, 'terms')} className="text-red-500 hover:text-red-700">&times;</button>
                                     </div>
                                 ))}
-                                <button onClick={() => addArrayItem('terms', { text: '' })} className="text-sm text-indigo-600 hover:text-indigo-800 dark:text-indigo-400">+ Add Term</button>
+                                <button type="button" onClick={() => addArrayItem('terms', { text: '' })} className="text-sm text-indigo-600 hover:text-indigo-800 dark:text-indigo-400">+ Add Term</button>
                             </div>
 
                             <hr className="my-4 border-gray-300 dark:border-gray-600"/>
@@ -346,14 +445,15 @@ export default function QuotationIndex({ auth, dbSettings }) {
 
                             <div className="pt-4">
                                 <button
+                                    type="button"
                                     onClick={handleSaveToDatabase}
-                                    disabled={processing}
+                                    disabled={isSaving}
                                     className="w-full bg-emerald-600 hover:bg-emerald-700 text-white font-bold py-2 px-4 rounded shadow transition-all duration-200 flex items-center justify-center gap-2 disabled:opacity-50"
                                 >
                                     <svg xmlns="http://www.w3.org/2000/svg" className="h-5 w-5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                                         <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M8 7H5a2 2 0 00-2 2v9a2 2 0 002 2h14a2 2 0 002-2V9a2 2 0 00-2-2h-3m-1 4l-3 3m0 0l-3-3m3 3V4" />
                                     </svg>
-                                    {processing ? 'Saving...' : 'Save as System Defaults'}
+                                    {isSaving ? 'Saving...' : 'Save as System Defaults'}
                                 </button>
                                 <p className="text-xs text-gray-500 mt-2 text-center">
                                     Saving to database makes these settings the default for everyone.
@@ -363,14 +463,14 @@ export default function QuotationIndex({ auth, dbSettings }) {
                     </div>
 
                     {/* Preview / Print Area */}
-                    <div className="w-full md:w-2/3 flex justify-center print:w-full print:block">
+                    <div className="w-full md:w-2/3 overflow-x-auto print:w-full print:block print:overflow-visible">
                         <div 
                             id="print-area" 
-                            className="bg-white shadow-xl relative overflow-hidden" 
+                            className="mx-auto bg-white shadow-xl relative overflow-hidden" 
                             style={{ 
                                 width: '210mm', 
                                 minHeight: '297mm', 
-                                padding: '15mm 20mm',
+                                padding: 0,
                                 backgroundColor: '#ffffff',
                                 color: '#000000',
                                 colorScheme: 'only light',
@@ -451,15 +551,23 @@ export default function QuotationIndex({ auth, dbSettings }) {
                                                             {formData.tableOptions.map((opt) => (
                                                                 <tr key={opt.id}>
                                                                     <td className="border-b border-black py-2 px-3 text-sm">{opt.description}</td>
-                                                                    <td className="border-b border-black py-2 px-3 text-sm text-right font-medium">{opt.price}</td>
+                                                                    <td className="border-b border-black py-2 px-3 text-sm text-right font-medium whitespace-nowrap">{opt.price}</td>
                                                                 </tr>
                                                             ))}
                                                         </tbody>
                                                     </table>
-                                                    <div 
-                                                        className="mt-2 text-sm whitespace-pre-line"
-                                                        dangerouslySetInnerHTML={{ __html: formData.tableFooterNote }}
-                                                    />
+                                                    {formData.showTotalPrice && (
+                                                        <div className="mt-3 flex w-full items-baseline justify-end gap-4 px-3 text-sm font-bold text-black">
+                                                            <span>{formData.totalPriceLabel || 'Total Price:'}</span>
+                                                            <span className="tabular-nums whitespace-nowrap">{displayedTotalPrice}</span>
+                                                        </div>
+                                                    )}
+                                                    {formData.tableFooterNote && (
+                                                        <div 
+                                                            className="mt-2 text-sm whitespace-pre-line"
+                                                            dangerouslySetInnerHTML={{ __html: formData.tableFooterNote }}
+                                                        />
+                                                    )}
                                                 </div>
 
                                                 {/* Inclusions */}
