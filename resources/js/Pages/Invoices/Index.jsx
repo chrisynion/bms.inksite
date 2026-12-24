@@ -1,7 +1,8 @@
 import AuthenticatedLayout from '@/Layouts/AuthenticatedLayout';
 import { Head, Link } from '@inertiajs/react';
 
-export default function Index({ auth, invoices }) {
+export default function Index({ auth, invoices, can_delete_invoices = false }) {
+    const canDelete = Boolean(can_delete_invoices);
     const getStatusStyle = (status) => {
         switch (status) {
             case 'draft': return 'bg-gray-100 text-gray-800 dark:bg-gray-700 dark:text-gray-300';
@@ -68,15 +69,17 @@ export default function Index({ auth, invoices }) {
                                                 </td>
                                                 <td className="px-6 py-4 whitespace-nowrap text-right text-sm font-medium flex justify-end gap-3">
                                                     <Link href={route('invoices.show', inv.id)} className="text-indigo-600 hover:text-indigo-900 dark:text-indigo-400 dark:hover:text-indigo-300 transition">View / Pay</Link>
-                                                    <Link 
-                                                        href={route('invoices.destroy', inv.id)} 
-                                                        method="delete" 
-                                                        as="button" 
-                                                        onBefore={() => confirm('Are you sure you want to delete this invoice? This will also remove any related payment records.')}
-                                                        className="text-red-600 hover:text-red-900 dark:text-red-400 dark:hover:text-red-300 transition"
-                                                    >
-                                                        Delete
-                                                    </Link>
+                                                    {canDelete && (
+                                                        <Link 
+                                                            href={route('invoices.destroy', inv.id)} 
+                                                            method="delete" 
+                                                            as="button" 
+                                                            onBefore={() => confirm('Are you sure you want to delete this invoice? This will also remove any related payment records.')}
+                                                            className="text-red-600 hover:text-red-900 dark:text-red-400 dark:hover:text-red-300 transition"
+                                                        >
+                                                            Delete
+                                                        </Link>
+                                                    )}
                                                 </td>
                                             </tr>
                                         ))

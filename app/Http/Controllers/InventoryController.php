@@ -14,7 +14,7 @@ class InventoryController extends Controller
     {
         $isAdmin = $request->user()?->isAdmin() ?? false;
 
-        $recentWastes = MaterialWaste::with(['order:id,order_number', 'employee', 'logger:id,name'])
+        $recentWastes = MaterialWaste::with(['order:id,order_number,deleted_at', 'employee', 'logger:id,name'])
             ->orderByDesc('waste_date')
             ->orderByDesc('id')
             ->take(20)
@@ -64,6 +64,7 @@ class InventoryController extends Controller
         ]);
 
         InventoryItem::create($validated);
+
         return redirect()->route('inventory.index')->with('success', 'Item created successfully.');
     }
 
@@ -101,12 +102,14 @@ class InventoryController extends Controller
         ]);
 
         $inventory->update($validated);
+
         return redirect()->route('inventory.index')->with('success', 'Item updated successfully.');
     }
 
     public function destroy(InventoryItem $inventory)
     {
         $inventory->delete();
+
         return redirect()->route('inventory.index')->with('success', 'Item deleted successfully.');
     }
 }

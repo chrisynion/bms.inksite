@@ -1,11 +1,11 @@
 <?php
 
-use App\Models\User;
 use App\Models\Customer;
-use App\Models\Order;
-use App\Models\Service;
 use App\Models\Invoice;
+use App\Models\Order;
 use App\Models\Payment;
+use App\Models\Service;
+use App\Models\User;
 
 test('order status cannot be completed if payment status is unpaid or partial', function () {
     $user = User::factory()->create();
@@ -171,7 +171,7 @@ test('existing order cannot be updated to completed if payment status is not pai
 });
 
 test('completed order reverts to ready when invoice is demoted from paid or payment is deleted', function () {
-    $user = User::factory()->create();
+    $user = User::factory()->create(['role' => 'admin']);
     $customer = Customer::create([
         'name' => 'Invoice Customer',
         'phone' => '09123456781',

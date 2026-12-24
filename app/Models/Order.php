@@ -3,13 +3,20 @@
 namespace App\Models;
 
 use Illuminate\Database\Eloquent\Model;
+use Illuminate\Database\Eloquent\SoftDeletes;
 use Illuminate\Support\Facades\DB;
 
 class Order extends Model
 {
+    use SoftDeletes;
+
     public const INVENTORY_DEDUCTION_STATUSES = ['in_progress', 'ready', 'completed'];
 
     public const DISCOUNT_TYPES = ['fixed', 'percent'];
+
+    public const LOCKED_STATUSES = ['completed', 'cancelled'];
+
+    public const LOCKED_PAYMENT_STATUSES = ['paid'];
 
     protected $guarded = [];
 
@@ -50,6 +57,60 @@ class Order extends Model
     public function materialWastes()
     {
         return $this->hasMany(MaterialWaste::class)->orderByDesc('waste_date')->orderByDesc('id');
+    }
+
+    public function createdBy()
+    {
+        return $this->belongsTo(User::class, 'created_by');
+    }
+
+    public function updatedBy()
+    {
+        return $this->belongsTo(User::class, 'updated_by');
+    }
+
+    public function deletedBy()
+    {
+        return $this->belongsTo(User::class, 'deleted_by');
+    }
+
+    public function auditLogs()
+    {
+        return $this->hasMany(OrderAuditLog::class)->orderByDesc('created_at')->orderByDesc('id');
+    }
+
+    /**
+     * Determine whether this order is locked against modifications by non-admin staff.
+     */
+    public function isLockedForStaff(): bool
+    {
+        return $this->trashed()
+            || in_array($this->status, self::LOCKED_STATUSES, true)
+            || in_array($this->payment_status, self::LOCKED_PAYMENT_STATUSES, true);
+    }
+
+    /**
+     * Return a human-readable explanation when an order is locked for non-admin staff.
+     */
+    public function getStaffLockReason(): ?string
+    {
+        if ($this->trashed()) {
+            return 'This order has been deleted and archived. Only an administrator can restore or review it.';
+        }
+
+        if ($this->status === 'completed') {
+            return 'This order is marked as completed and is locked. Please ask an administrator to make any changes.';
+        }
+
+        if ($this->status === 'cancelled') {
+            return 'This order is cancelled and is locked. Please ask an administrator to make any changes.';
+        }
+
+        if ($this->payment_status === 'paid') {
+            return 'This order is fully paid and is locked. Please ask an administrator to make any changes.';
+        }
+
+        return null;
     }
 
     /**

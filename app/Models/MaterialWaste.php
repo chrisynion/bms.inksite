@@ -50,7 +50,7 @@ class MaterialWaste extends Model
 
     public function order(): BelongsTo
     {
-        return $this->belongsTo(Order::class);
+        return $this->belongsTo(Order::class)->withTrashed();
     }
 
     public function orderItem(): BelongsTo
@@ -173,6 +173,7 @@ class MaterialWaste extends Model
             'id' => $this->id,
             'order_id' => $this->order_id,
             'order_number' => $this->relationLoaded('order') ? $this->order?->order_number : null,
+            'order_deleted' => $this->relationLoaded('order') ? (bool) $this->order?->trashed() : false,
             'order_item_id' => $this->order_item_id,
             'inventory_item_id' => $this->inventory_item_id,
             'inventory_item_name' => $this->inventory_item_name,

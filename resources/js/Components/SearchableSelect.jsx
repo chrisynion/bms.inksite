@@ -14,6 +14,7 @@ export default function SearchableSelect({
     ariaDescribedBy,
     inputRef,
     autoFocus = false,
+    disabled = false,
 }) {
     const [query, setQuery] = useState('');
 
@@ -30,9 +31,15 @@ export default function SearchableSelect({
 
     return (
         <div className={className}>
-            <Combobox value={value} onChange={onChange}>
+            <Combobox value={value} onChange={onChange} disabled={disabled}>
                 <div className="relative mt-1">
-                    <div className="relative w-full cursor-default overflow-hidden rounded-md border border-gray-300 dark:border-gray-700 bg-white dark:bg-gray-900 text-left shadow-sm focus-within:ring-2 focus-within:ring-indigo-500 sm:text-sm">
+                    <div
+                        className={`relative w-full overflow-hidden rounded-md border border-gray-300 dark:border-gray-700 text-left shadow-sm sm:text-sm ${
+                            disabled
+                                ? 'bg-gray-100 dark:bg-gray-800 opacity-60 cursor-not-allowed'
+                                : 'cursor-default bg-white dark:bg-gray-900 focus-within:ring-2 focus-within:ring-indigo-500'
+                        }`}
+                    >
                         <ComboboxInput
                             ref={inputRef}
                             id={id}
@@ -41,7 +48,11 @@ export default function SearchableSelect({
                             data-autofocus={autoFocus ? 'true' : undefined}
                             aria-invalid={ariaInvalid}
                             aria-describedby={ariaDescribedBy}
-                            className="w-full border-none py-2 pl-3 pr-10 text-sm leading-5 text-gray-900 dark:text-gray-300 focus:ring-0 dark:bg-gray-900"
+                            className={`w-full border-none py-2 pl-3 pr-10 text-sm leading-5 text-gray-900 dark:text-gray-300 focus:ring-0 ${
+                                disabled
+                                    ? 'bg-gray-100 dark:bg-gray-800 cursor-not-allowed'
+                                    : 'dark:bg-gray-900'
+                            }`}
                             displayValue={() => selectedOption?.name || ''}
                             onChange={(event) => setQuery(event.target.value)}
                             placeholder={placeholder}

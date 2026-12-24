@@ -22,6 +22,11 @@ class OrderItem extends Model
         return $this->belongsTo(Service::class)->withTrashed();
     }
 
+    public function selectedInventoryItem()
+    {
+        return $this->belongsTo(InventoryItem::class, 'selected_inventory_item_id');
+    }
+
     /**
      * Calculate gross, discount, and net totals for a single order line item.
      */
@@ -82,8 +87,14 @@ class OrderItem extends Model
         $this->load('service.inventoryItems');
 
         $newDeductions = [];
+        $selectedMaterialId = $this->selected_inventory_item_id ? (int) $this->selected_inventory_item_id : null;
         if ($this->service) {
             foreach ($this->service->inventoryItems as $material) {
+                $isSelectable = (bool) ($material->pivot->is_selectable ?? false);
+                if ($isSelectable && ($selectedMaterialId === null || (int) $material->id !== $selectedMaterialId)) {
+                    continue;
+                }
+
                 $multiplier = $this->quantity;
 
                 // If the material is a Roll and the order item has dimensions, deduct by Area

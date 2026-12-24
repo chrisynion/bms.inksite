@@ -500,7 +500,7 @@ export default function AuthenticatedLayout({ header, children }) {
                     </div>
                 )}
 
-                <main className="flex-1">{children}</main>
+                <main className={`flex-1 ${isAdmin ? 'pb-20 print:pb-0' : ''}`}>{children}</main>
             </div>
 
             {/* Mobile / Tablet Slide-Over Drawer */}

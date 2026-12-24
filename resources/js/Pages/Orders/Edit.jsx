@@ -1,11 +1,18 @@
 import AuthenticatedLayout from '@/Layouts/AuthenticatedLayout';
 import { Head, Link, useForm, router } from '@inertiajs/react';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import axios from 'axios';
 import SearchableSelect from '@/Components/SearchableSelect';
 import MaterialWasteModal from '@/Components/MaterialWasteModal';
 import ConfirmDeleteDialog from '@/Components/ConfirmDeleteDialog';
 import { calculateItemPricing, calculateOrderPricing } from '@/utils/orderPricing';
+import {
+    estimateMaterialDeduction,
+    findBestFitMaterial,
+    formatSelectableMaterialOption,
+    getSelectableMaterials,
+} from '@/utils/rollSelection';
+import { scrollIntoViewAsync } from '@/utils/scrollIntoViewAsync';
 
 const PRESET_SIZES = [
     { name: 'Custom', w: '', h: '' },
@@ -46,6 +53,8 @@ const buildFormData = (order) => ({
         ? order.items.map((i, idx) => ({
             ...i,
             _key: i.id || `init-${idx}`,
+            selected_inventory_item_id: i.selected_inventory_item_id || '',
+            _rollManuallySelected: Boolean(i.selected_inventory_item_id),
             width: i.width || '',
             height: i.height || '',
             description: i.description || '',
@@ -53,7 +62,7 @@ const buildFormData = (order) => ({
             discount_value: parseFloat(i.discount_value) > 0 ? i.discount_value : '',
             sync_inventory: false,
         }))
-        : [{ _key: 'init-0', id: null, service_id: '', description: '', quantity: 1, unit_price: 0, discount_type: 'fixed', discount_value: '', width: '', height: '', sync_inventory: false }],
+        : [{ _key: 'init-0', id: null, service_id: '', selected_inventory_item_id: '', _rollManuallySelected: false, description: '', quantity: 1, unit_price: 0, discount_type: 'fixed', discount_value: '', width: '', height: '', sync_inventory: false }],
 });
 
 export default function Edit({
@@ -71,12 +80,50 @@ export default function Edit({
     order_item_materials = {},
     waste_reasons = {},
     can_manage_waste = false,
+    can_edit_order = true,
+    is_locked_for_staff = false,
+    staff_lock_reason = null,
+    can_delete_order = false,
+    audit_logs = null,
 }) {
+    const isReadOnly = !can_edit_order;
+    const [expandedAuditIds, setExpandedAuditIds] = useState({});
     const [deletingKeys, setDeletingKeys] = useState([]);
     const [showWasteModal, setShowWasteModal] = useState(false);
     const [wasteToDelete, setWasteToDelete] = useState(null);
     const [deletingWaste, setDeletingWaste] = useState(false);
+    const stickyActionBarRef = useRef(null);
+    const [actionBarHeight, setActionBarHeight] = useState(61);
+    const nextItemKeyRef = useRef(1);
+    const pendingFocusKeyRef = useRef(null);
+    const scrollRequestIdRef = useRef(0);
+    const itemCardRefs = useRef(new Map());
+    const itemServiceInputRefs = useRef(new Map());
+    const [itemAnnouncement, setItemAnnouncement] = useState('');
     const { data, setData, put, processing, errors } = useForm(buildFormData(order));
+
+    useEffect(() => {
+        const el = stickyActionBarRef.current;
+        if (!el) return;
+
+        const updateHeight = () => {
+            const measured = Math.floor(el.getBoundingClientRect().height);
+            if (measured > 0) {
+                setActionBarHeight(measured);
+            }
+        };
+
+        updateHeight();
+
+        if (typeof ResizeObserver === 'undefined') {
+            window.addEventListener('resize', updateHeight);
+            return () => window.removeEventListener('resize', updateHeight);
+        }
+
+        const observer = new ResizeObserver(updateHeight);
+        observer.observe(el);
+        return () => observer.disconnect();
+    }, []);
 
     const handleDeleteWaste = () => {
         if (!wasteToDelete) return;
@@ -132,11 +179,67 @@ export default function Edit({
     };
 
     const addItem = () => {
-        setData('items', [
-            ...data.items,
-            { _key: `new-${Date.now()}`, id: null, service_id: '', description: '', quantity: 1, unit_price: 0, discount_type: 'fixed', discount_value: '', width: '', height: '', sync_inventory: false },
-        ]);
+        const newKey = `new-${Date.now()}-${nextItemKeyRef.current++}`;
+        pendingFocusKeyRef.current = newKey;
+        setData(d => ({
+            ...d,
+            items: [
+                ...d.items,
+                {
+                    _key: newKey,
+                    id: null,
+                    service_id: '',
+                    selected_inventory_item_id: '',
+                    _rollManuallySelected: false,
+                    description: '',
+                    quantity: 1,
+                    unit_price: 0,
+                    discount_type: 'fixed',
+                    discount_value: '',
+                    width: '',
+                    height: '',
+                    sync_inventory: false,
+                },
+            ],
+        }));
     };
+
+    useEffect(() => {
+        const targetKey = pendingFocusKeyRef.current;
+        if (!targetKey) return;
+
+        const targetIndex = data.items.findIndex(item => item._key === targetKey);
+        if (targetIndex === -1) return;
+
+        const cardEl = itemCardRefs.current.get(targetKey);
+        if (!cardEl) return;
+
+        pendingFocusKeyRef.current = null;
+        setItemAnnouncement(`Line item #${targetIndex + 1} added.`);
+
+        const requestId = ++scrollRequestIdRef.current;
+        const prefersReducedMotion =
+            typeof window !== 'undefined' &&
+            window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+        let cancelled = false;
+
+        (async () => {
+            await scrollIntoViewAsync(cardEl, {
+                behavior: prefersReducedMotion ? 'auto' : 'smooth',
+                block: 'start',
+            });
+
+            if (cancelled || requestId !== scrollRequestIdRef.current) return;
+
+            const serviceInput = itemServiceInputRefs.current.get(targetKey);
+            serviceInput?.focus({ preventScroll: true });
+        })();
+
+        return () => {
+            cancelled = true;
+        };
+    }, [data.items]);
 
     const removeItem = (index) => {
         const itemKey = data.items[index]._key;
@@ -171,11 +274,37 @@ export default function Edit({
                 const updated = { ...item, [field]: value };
 
                 // Auto-fill price and description when service is chosen
-                if (field === 'service_id' && value) {
-                    const service = services.find(s => s.id == value);
-                    if (service) {
-                        updated.unit_price = service.price;
-                        updated.description = updated.description || service.name;
+                if (field === 'service_id') {
+                    updated.selected_inventory_item_id = '';
+                    updated._rollManuallySelected = false;
+
+                    if (value) {
+                        const service = services.find(s => s.id == value);
+                        if (service) {
+                            updated.unit_price = service.price;
+                            updated.description = updated.description || service.name;
+                            const selectable = getSelectableMaterials(service);
+                            if (selectable.length > 0) {
+                                const fit = findBestFitMaterial(selectable, updated.width, updated.height, updated.quantity);
+                                if (fit.bestFit) {
+                                    updated.selected_inventory_item_id = fit.bestFit.id;
+                                }
+                            }
+                        }
+                    }
+                } else if (field === 'selected_inventory_item_id') {
+                    updated.selected_inventory_item_id = value || '';
+                    updated._rollManuallySelected = Boolean(value);
+                } else if ((field === 'width' || field === 'height' || field === 'quantity') && !updated._rollManuallySelected) {
+                    const service = services.find(s => s.id == updated.service_id);
+                    const selectable = getSelectableMaterials(service);
+                    if (selectable.length > 0) {
+                        const fit = findBestFitMaterial(selectable, updated.width, updated.height, updated.quantity);
+                        if (fit.bestFit) {
+                            updated.selected_inventory_item_id = fit.bestFit.id;
+                        } else if (fit.reason === 'exceeds_all') {
+                            updated.selected_inventory_item_id = '';
+                        }
                     }
                 }
 
@@ -221,6 +350,9 @@ export default function Edit({
 
     const submit = (e) => {
         e.preventDefault();
+        if (isReadOnly) {
+            return;
+        }
         if (data.status === 'completed' && data.payment_status !== 'paid') {
             return;
         }
@@ -243,12 +375,19 @@ export default function Edit({
     };
 
     return (
-        <AuthenticatedLayout user={auth.user} header={<h2 className="font-semibold text-xl text-gray-800 dark:text-gray-200 leading-tight">Edit Order: {order.order_number}</h2>}>
-            <Head title={`Edit Order ${order.order_number}`} />
+        <AuthenticatedLayout
+            user={auth.user}
+            header={
+                <h2 className="font-semibold text-xl text-gray-800 dark:text-gray-200 leading-tight">
+                    {isReadOnly ? `View Order: ${order.order_number} (Locked)` : `Edit Order: ${order.order_number}`}
+                </h2>
+            }
+        >
+            <Head title={isReadOnly ? `View Order ${order.order_number}` : `Edit Order ${order.order_number}`} />
 
             <form onSubmit={submit}>
                 {/* Sticky Action Bar */}
-                <div className="sticky top-0 z-20 bg-white/95 dark:bg-gray-800/95 backdrop-blur shadow-sm border-b border-gray-200 dark:border-gray-700 py-3 mb-4 transition-all">
+                <div ref={stickyActionBarRef} className="sticky top-14 z-[25] bg-white/95 dark:bg-gray-800/95 backdrop-blur shadow-sm border-b border-gray-200 dark:border-gray-700 py-3 mb-4 transition-all">
                     <div className="max-w-7xl mx-auto sm:px-6 lg:px-8 px-4 flex flex-wrap items-center justify-between gap-4">
                         <div className="flex items-center gap-3 flex-wrap">
                             <span className="text-xs uppercase tracking-wider text-gray-500 dark:text-gray-400 font-bold">Grand Total:</span>
@@ -265,6 +404,14 @@ export default function Edit({
                                     {waste_summary.total_cost !== null && waste_summary.total_cost !== undefined
                                         ? `Waste: -₱${Number(waste_summary.total_cost).toFixed(2)} (${waste_summary.count})`
                                         : `Waste Logged: ${waste_summary.count}`}
+                                </span>
+                            )}
+                            {!isReadOnly && is_locked_for_staff && (
+                                <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-semibold bg-amber-100 text-amber-800 dark:bg-amber-900/40 dark:text-amber-300 border border-amber-200 dark:border-amber-800">
+                                    <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+                                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2.2" d="M16.5 10.5V6.75a4.5 4.5 0 10-9 0v3.75m-.75 11.25h10.5a2.25 2.25 0 002.25-2.25v-6.75a2.25 2.25 0 00-2.25-2.25H6.75a2.25 2.25 0 00-2.25 2.25v6.75a2.25 2.25 0 002.25 2.25z" />
+                                    </svg>
+                                    <span>Locked for Staff · Admin Override</span>
                                 </span>
                             )}
                         </div>
@@ -296,13 +443,15 @@ export default function Edit({
                                 </svg>
                                 <span>Back to Orders</span>
                             </Link>
-                            <button 
-                                type="submit" 
-                                disabled={processing} 
-                                className="px-5 py-2 bg-indigo-600 text-white rounded-md hover:bg-indigo-700 transition font-medium text-sm shadow disabled:opacity-50 inline-flex items-center gap-1.5"
-                            >
-                                {processing ? 'Saving...' : 'Save Changes'}
-                            </button>
+                            {!isReadOnly && (
+                                <button 
+                                    type="submit" 
+                                    disabled={processing} 
+                                    className="px-5 py-2 bg-indigo-600 text-white rounded-md hover:bg-indigo-700 transition font-medium text-sm shadow disabled:opacity-50 inline-flex items-center gap-1.5"
+                                >
+                                    {processing ? 'Saving...' : 'Save Changes'}
+                                </button>
+                            )}
                         </div>
                     </div>
                 </div>
@@ -319,8 +468,27 @@ export default function Edit({
                         </div>
                     )}
 
+                    {isReadOnly && (
+                        <div className="max-w-7xl mx-auto sm:px-6 lg:px-8 mb-6 px-4">
+                            <div
+                                role="status"
+                                className="bg-amber-50 dark:bg-amber-900/25 border border-amber-200 dark:border-amber-800 text-amber-900 dark:text-amber-200 px-4 py-3.5 rounded-lg shadow-sm flex items-start gap-3"
+                            >
+                                <svg className="w-5 h-5 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+                                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M16.5 10.5V6.75a4.5 4.5 0 10-9 0v3.75m-.75 11.25h10.5a2.25 2.25 0 002.25-2.25v-6.75a2.25 2.25 0 00-2.25-2.25H6.75a2.25 2.25 0 00-2.25 2.25v6.75a2.25 2.25 0 002.25 2.25z" />
+                                </svg>
+                                <div>
+                                    <p className="text-sm font-semibold">Read-Only — Order Locked</p>
+                                    <p className="text-xs mt-0.5 text-amber-800 dark:text-amber-300">
+                                        {staff_lock_reason || 'This order is locked and can only be edited by an administrator.'} Please contact an administrator if changes or corrections are needed.
+                                    </p>
+                                </div>
+                            </div>
+                        </div>
+                    )}
+
                     <div className="max-w-7xl mx-auto sm:px-6 lg:px-8 space-y-6">
-                        
+                        <fieldset disabled={isReadOnly} className={isReadOnly ? 'space-y-6 opacity-90 min-w-0' : 'space-y-6 min-w-0'}>
                         {/* Master Order Info */}
                         <div className="bg-white dark:bg-gray-800 overflow-visible shadow-sm flex flex-col sm:rounded-lg p-6 border border-gray-100 dark:border-gray-700">
                             <h3 className="text-lg font-medium text-gray-900 dark:text-gray-100 mb-4 border-b pb-2 dark:border-gray-700">Order Details</h3>
@@ -328,7 +496,9 @@ export default function Edit({
                                 <div>
                                     <div className="flex justify-between items-center">
                                         <label className="block text-sm font-medium text-gray-700 dark:text-gray-300">Customer *</label>
-                                        <button type="button" onClick={() => setShowQuickCustomer(true)} className="text-xs text-blue-600 hover:text-blue-800 dark:text-blue-400 font-medium">+ Quick Add</button>
+                                        {!isReadOnly && (
+                                            <button type="button" onClick={() => setShowQuickCustomer(true)} className="text-xs text-blue-600 hover:text-blue-800 dark:text-blue-400 font-medium">+ Quick Add</button>
+                                        )}
                                     </div>
                                     <SearchableSelect 
                                         options={customers.map(c => ({ 
@@ -339,6 +509,7 @@ export default function Edit({
                                         onChange={(val) => setData('customer_id', val)}
                                         placeholder="-- Search Customer --"
                                         className="mt-1"
+                                        disabled={isReadOnly}
                                     />
                                     {errors.customer_id && <div className="text-red-500 mt-1 text-sm">{errors.customer_id}</div>}
                                 </div>
@@ -414,9 +585,11 @@ export default function Edit({
                                     <div className="md:col-span-3 border-t pt-4 mt-2 dark:border-gray-700">
                                         <div className="flex justify-between items-center mb-2">
                                             <label className="block text-sm font-medium text-gray-700 dark:text-gray-300">Payments</label>
-                                            <button type="button" onClick={() => {
-                                                setData('payments', [...data.payments, { _key: Date.now(), payment_mode: payment_modes[0] || 'Cash', amount: '', reference_number: '', payment_date: new Date().toISOString().split('T')[0] }]);
-                                            }} className="text-xs text-indigo-600 hover:text-indigo-800 dark:text-indigo-400 font-medium">+ Add Payment Mode</button>
+                                            {!isReadOnly && (
+                                                <button type="button" onClick={() => {
+                                                    setData('payments', [...data.payments, { _key: Date.now(), payment_mode: payment_modes[0] || 'Cash', amount: '', reference_number: '', payment_date: new Date().toISOString().split('T')[0] }]);
+                                                }} className="text-xs text-indigo-600 hover:text-indigo-800 dark:text-indigo-400 font-medium">+ Add Payment Mode</button>
+                                            )}
                                         </div>
                                         {data.payments.length === 0 && (
                                             <p className="text-sm text-red-500 mb-2">Please add at least one payment mode.</p>
@@ -450,13 +623,15 @@ export default function Edit({
                                                             const newP = [...data.payments]; newP[idx].payment_date = e.target.value; setData('payments', newP);
                                                         }} className="block w-full rounded-md border-gray-300 shadow-sm dark:bg-gray-800 dark:border-gray-600 dark:text-gray-300 text-sm" required />
                                                     </div>
-                                                    <div>
-                                                        <button type="button" onClick={() => {
-                                                            setData('payments', data.payments.filter((_, i) => i !== idx));
-                                                        }} className="text-red-500 hover:text-red-700 p-2">
-                                                            <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16" /></svg>
-                                                        </button>
-                                                    </div>
+                                                    {!isReadOnly && (
+                                                        <div>
+                                                            <button type="button" onClick={() => {
+                                                                setData('payments', data.payments.filter((_, i) => i !== idx));
+                                                            }} className="text-red-500 hover:text-red-700 p-2" aria-label="Remove payment">
+                                                                <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16" /></svg>
+                                                            </button>
+                                                        </div>
+                                                    )}
                                                 </div>
                                             ))}
                                             {errors.payments && <div className="text-red-500 text-sm mt-1">{errors.payments}</div>}
@@ -579,21 +754,23 @@ export default function Edit({
                                         {data.payment_status === 'paid' && (parseFloat(data.order_total || 0) - data.payments.reduce((sum, p) => sum + (parseFloat(p.amount) || 0), 0)) > 0.01 && (
                                             <div className="mt-2 text-xs flex items-center justify-between p-2 rounded bg-amber-50 dark:bg-amber-900/30 border border-amber-200 dark:border-amber-800 text-amber-800 dark:text-amber-300">
                                                 <span>Payment records short by ₱{(parseFloat(data.order_total || 0) - data.payments.reduce((sum, p) => sum + (parseFloat(p.amount) || 0), 0)).toFixed(2)}</span>
-                                                <button
-                                                    type="button"
-                                                    onClick={() => {
-                                                        const alreadyPaid = data.payments.reduce((sum, p) => sum + (parseFloat(p.amount) || 0), 0);
-                                                        const diff = Math.max(0, parseFloat(data.order_total || 0) - alreadyPaid);
-                                                        if (data.payments.length === 0 || data.payments.length === 1) {
-                                                            setData('payments', [{ ...(data.payments[0] || {}), _key: Date.now(), payment_mode: payment_modes[0] || 'Cash', amount: data.order_total, reference_number: data.payments[0]?.reference_number || '', payment_date: data.payments[0]?.payment_date || new Date().toISOString().split('T')[0] }]);
-                                                        } else {
-                                                            setData('payments', [...data.payments, { _key: Date.now(), payment_mode: payment_modes[0] || 'Cash', amount: diff.toFixed(2), reference_number: 'Balance Payment', payment_date: new Date().toISOString().split('T')[0] }]);
-                                                        }
-                                                    }}
-                                                    className="font-bold underline text-amber-900 dark:text-amber-200 ml-2"
-                                                >
-                                                    Auto-fill Balance
-                                                </button>
+                                                {!isReadOnly && (
+                                                    <button
+                                                        type="button"
+                                                        onClick={() => {
+                                                            const alreadyPaid = data.payments.reduce((sum, p) => sum + (parseFloat(p.amount) || 0), 0);
+                                                            const diff = Math.max(0, parseFloat(data.order_total || 0) - alreadyPaid);
+                                                            if (data.payments.length === 0 || data.payments.length === 1) {
+                                                                setData('payments', [{ ...(data.payments[0] || {}), _key: Date.now(), payment_mode: payment_modes[0] || 'Cash', amount: data.order_total, reference_number: data.payments[0]?.reference_number || '', payment_date: data.payments[0]?.payment_date || new Date().toISOString().split('T')[0] }]);
+                                                            } else {
+                                                                setData('payments', [...data.payments, { _key: Date.now(), payment_mode: payment_modes[0] || 'Cash', amount: diff.toFixed(2), reference_number: 'Balance Payment', payment_date: new Date().toISOString().split('T')[0] }]);
+                                                            }
+                                                        }}
+                                                        className="font-bold underline text-amber-900 dark:text-amber-200 ml-2"
+                                                    >
+                                                        Auto-fill Balance
+                                                    </button>
+                                                )}
                                             </div>
                                         )}
                                         <input type="hidden" value={data.order_total} />
@@ -607,21 +784,78 @@ export default function Edit({
                         </div>
 
                         {/* Order Items */}
-                        <div className="bg-white dark:bg-gray-800 overflow-visible shadow-sm flex flex-col sm:rounded-lg p-6 border border-gray-100 dark:border-gray-700">
-                            <div className="flex justify-between items-center mb-4 border-b pb-2 dark:border-gray-700">
-                                <h3 className="text-lg font-medium text-gray-900 dark:text-gray-100">Line Items</h3>
-                                <button type="button" onClick={addItem} className="px-3 py-1 bg-indigo-600 text-white text-sm rounded hover:bg-indigo-700 transition">
-                                    + Add Item
-                                </button>
+                        <div
+                            className="line-items-section bg-white dark:bg-gray-800 overflow-visible shadow-sm sm:rounded-lg px-6 pb-6 pt-0 border border-gray-100 dark:border-gray-700"
+                            style={{
+                                '--line-items-sticky-top': `calc(3.5rem + ${actionBarHeight}px)`,
+                                '--line-items-scroll-margin-top': `calc(3.5rem + ${actionBarHeight}px + 5rem)`,
+                            }}
+                        >
+                            <div className="line-items-sticky-container sticky z-20 -mx-6 mb-5">
+                                <div className="line-items-sticky-bar flex flex-wrap items-center justify-between gap-3 px-6 py-3.5 bg-white/95 dark:bg-gray-800/95 backdrop-blur-sm border-b border-gray-200 dark:border-gray-700 sm:rounded-t-lg transition-shadow duration-200">
+                                    <div className="flex items-center gap-2.5">
+                                        <h3 className="text-lg font-medium text-gray-900 dark:text-gray-100">Line Items</h3>
+                                        <span className="inline-flex items-center px-2 py-0.5 rounded-full text-xs font-semibold bg-indigo-50 text-indigo-700 dark:bg-indigo-950/60 dark:text-indigo-300 border border-indigo-200/70 dark:border-indigo-800/70">
+                                            {data.items.length} {data.items.length === 1 ? 'item' : 'items'}
+                                        </span>
+                                    </div>
+                                    <div className="flex items-center gap-3">
+                                        <span className="hidden sm:inline text-xs font-medium text-gray-500 dark:text-gray-400">
+                                            Subtotal:{' '}
+                                            <span className="font-semibold text-gray-900 dark:text-gray-100">
+                                                ₱{orderPricing.itemsSubtotal.toFixed(2)}
+                                            </span>
+                                        </span>
+                                        {!isReadOnly && (
+                                            <button
+                                                type="button"
+                                                onClick={addItem}
+                                                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 bg-indigo-600 text-white text-sm font-medium rounded-md shadow-xs hover:bg-indigo-700 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 focus-visible:ring-offset-2 dark:focus-visible:ring-offset-gray-800 transition"
+                                            >
+                                                <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+                                                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M12 4.5v15m7.5-7.5h-15" />
+                                                </svg>
+                                                <span>Add Item</span>
+                                            </button>
+                                        )}
+                                    </div>
+                                </div>
                             </div>
-                            
+
+                            <div className="sr-only" role="status" aria-live="polite" aria-atomic="true">
+                                {itemAnnouncement}
+                            </div>
+
                             {errors.items && <div className="text-red-500 mb-4">{errors.items}</div>}
 
-                            <div className="space-y-6">
+                            <div className="relative z-0 space-y-6">
                                 {data.items.map((item, index) => {
                                     const isDeleting = deletingKeys.includes(item._key);
                                     const isEven = index % 2 === 0;
-                                    const serviceName = services.find(s => s.id == item.service_id)?.name;
+                                    const selectedService = services.find(s => s.id == item.service_id);
+                                    const serviceName = selectedService?.name;
+                                    const selectableMaterials = getSelectableMaterials(selectedService);
+                                    const fitResult = findBestFitMaterial(selectableMaterials, item.width, item.height, item.quantity);
+                                    const bestFitId = fitResult.bestFit?.id ?? null;
+                                    const legacySelectedMaterial = item.selected_inventory_item && !selectableMaterials.some(m => String(m.id) === String(item.selected_inventory_item.id))
+                                        ? item.selected_inventory_item
+                                        : null;
+                                    const showMaterialSelector = selectableMaterials.length > 0 || Boolean(legacySelectedMaterial);
+                                    const isRollRequired = ['in_progress', 'ready', 'completed'].includes(data.status) && selectableMaterials.length > 0;
+                                    const activeSelectedMaterial = selectableMaterials.find(m => String(m.id) === String(item.selected_inventory_item_id))
+                                        || (legacySelectedMaterial && String(legacySelectedMaterial.id) === String(item.selected_inventory_item_id) ? legacySelectedMaterial : null);
+                                    const estimatedDeduction = activeSelectedMaterial
+                                        ? estimateMaterialDeduction(activeSelectedMaterial, item.width, item.height, item.quantity)
+                                        : 0;
+                                    const availableStock = activeSelectedMaterial ? parseFloat(activeSelectedMaterial.stock || 0) : null;
+                                    const exceedsStock = activeSelectedMaterial && availableStock !== null && estimatedDeduction > availableStock;
+                                    const rollError = errors[`items.${index}.selected_inventory_item_id`];
+                                    const rollSelectId = `item-roll-${item._key}`;
+                                    const rollErrorId = `item-roll-error-${item._key}`;
+                                    const rollHelpId = `item-roll-help-${item._key}`;
+                                    const selectedRollWidth = activeSelectedMaterial && parseFloat(activeSelectedMaterial.roll_width) > 0
+                                        ? ` ${parseFloat(activeSelectedMaterial.roll_width)}${activeSelectedMaterial.roll_width_unit || 'ft'}`
+                                        : '';
                                     const hasDims = item.width && item.height;
                                     const itemPricing = orderPricing.items[index] || calculateItemPricing(item);
                                     const itemTotal = itemPricing.netTotal.toFixed(2);
@@ -637,7 +871,15 @@ export default function Edit({
 
                                     return (
                                         <div 
-                                            key={item._key} 
+                                            key={item._key}
+                                            data-line-item-card=""
+                                            ref={(el) => {
+                                                if (el) {
+                                                    itemCardRefs.current.set(item._key, el);
+                                                } else {
+                                                    itemCardRefs.current.delete(item._key);
+                                                }
+                                            }}
                                             className={`relative rounded-xl border-2 transition-all duration-300 shadow-sm hover:shadow-md ${
                                                 isEven 
                                                     ? 'bg-white dark:bg-gray-800 border-indigo-200 dark:border-indigo-900/60 border-l-8 border-l-indigo-600 dark:border-l-indigo-500' 
@@ -680,6 +922,11 @@ export default function Edit({
                                                                 • {serviceName || item.description} {hasDims ? `(${item.width} × ${item.height} ft)` : ''}
                                                             </span>
                                                         )}
+                                                        {activeSelectedMaterial && (
+                                                            <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-semibold bg-white/90 dark:bg-gray-800 text-indigo-700 dark:text-indigo-300 border border-indigo-200/80 dark:border-indigo-800">
+                                                                Roll: {activeSelectedMaterial.name}{selectedRollWidth}
+                                                            </span>
+                                                        )}
                                                     </div>
                                                 </div>
 
@@ -710,7 +957,7 @@ export default function Edit({
                                                     }`}>
                                                         Total: ₱{itemTotal}
                                                     </span>
-                                                    {data.items.length > 1 && (
+                                                    {!isReadOnly && data.items.length > 1 && (
                                                         <button 
                                                             type="button" 
                                                             onClick={() => removeItem(index)} 
@@ -741,6 +988,14 @@ export default function Edit({
                                                             onChange={(val) => updateItem(index, 'service_id', val)}
                                                             placeholder="-- Search Service --"
                                                             className="mt-1"
+                                                            disabled={isReadOnly}
+                                                            inputRef={(el) => {
+                                                                if (el) {
+                                                                    itemServiceInputRefs.current.set(item._key, el);
+                                                                } else {
+                                                                    itemServiceInputRefs.current.delete(item._key);
+                                                                }
+                                                            }}
                                                         />
                                                     </div>
                                                     <div className="col-span-4 md:col-span-2">
@@ -874,6 +1129,70 @@ export default function Edit({
                                                             <input type="text" value={item.description} onChange={e => updateItem(index, 'description', e.target.value)} placeholder="e.g. Glossy finish, eyelets every 1ft" className="block w-full rounded-md border-gray-300 shadow-sm dark:bg-gray-800 dark:border-gray-600 dark:text-gray-300 text-xs focus:ring-indigo-500 focus:border-indigo-500" />
                                                         </div>
                                                     </div>
+                                                    {showMaterialSelector && (
+                                                        <div className="mt-3 pt-3 border-t border-gray-200/80 dark:border-gray-700/80">
+                                                            <div className="flex flex-wrap items-center justify-between gap-2 mb-1">
+                                                                <label htmlFor={rollSelectId} className="block text-[11px] font-semibold text-indigo-700 dark:text-indigo-300 uppercase">
+                                                                    Roll / Material Size {isRollRequired ? <span className="text-red-500">*</span> : <span className="normal-case font-normal text-gray-500 dark:text-gray-400">(Optional for Quote/Pending)</span>}
+                                                                </label>
+                                                                {bestFitId !== null && String(item.selected_inventory_item_id) === String(bestFitId) && !item._rollManuallySelected && (
+                                                                    <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-semibold bg-indigo-100 text-indigo-700 dark:bg-indigo-900/50 dark:text-indigo-300">
+                                                                        Auto-fitted
+                                                                    </span>
+                                                                )}
+                                                            </div>
+                                                            <SearchableSelect
+                                                                id={rollSelectId}
+                                                                name={`items.${index}.selected_inventory_item_id`}
+                                                                options={[
+                                                                    { id: '', name: '-- Select Roll / Material Size --' },
+                                                                    ...selectableMaterials.map(m => ({
+                                                                        id: m.id,
+                                                                        name: formatSelectableMaterialOption(m, bestFitId !== null && String(m.id) === String(bestFitId)),
+                                                                    })),
+                                                                    ...(legacySelectedMaterial ? [{
+                                                                        id: legacySelectedMaterial.id,
+                                                                        name: `${formatSelectableMaterialOption(legacySelectedMaterial, false)} (Previously selected)`,
+                                                                    }] : []),
+                                                                ]}
+                                                                value={item.selected_inventory_item_id || ''}
+                                                                onChange={val => updateItem(index, 'selected_inventory_item_id', val)}
+                                                                placeholder="-- Select Roll / Material Size --"
+                                                                disabled={isReadOnly}
+                                                                ariaInvalid={rollError ? 'true' : 'false'}
+                                                                ariaDescribedBy={rollError ? rollErrorId : rollHelpId}
+                                                            />
+                                                            {rollError && (
+                                                                <p id={rollErrorId} role="alert" className="text-red-600 dark:text-red-400 text-xs font-medium mt-1">
+                                                                    {rollError}
+                                                                </p>
+                                                            )}
+                                                            <div id={rollHelpId} className="mt-1.5 space-y-1">
+                                                                {activeSelectedMaterial && (
+                                                                    <p className={`text-xs ${exceedsStock ? 'text-amber-700 dark:text-amber-300 font-medium' : 'text-gray-600 dark:text-gray-400'}`}>
+                                                                        Est. deduction: <span className="font-semibold">{estimatedDeduction.toFixed(2)} {activeSelectedMaterial.form || 'units'}</span>
+                                                                        {' • '}Remaining stock: <span className="font-semibold">{availableStock} {activeSelectedMaterial.form || 'units'}</span>
+                                                                        {exceedsStock && ' — Warning: exceeds available stock!'}
+                                                                    </p>
+                                                                )}
+                                                                {fitResult.reason === 'exceeds_all' && !item.selected_inventory_item_id && (
+                                                                    <p className="text-xs text-amber-700 dark:text-amber-300 font-medium">
+                                                                        Dimensions exceed available roll widths — pick a roll manually if tiling.
+                                                                    </p>
+                                                                )}
+                                                                {!activeSelectedMaterial && fitResult.reason === 'out_of_stock' && (
+                                                                    <p className="text-xs text-amber-700 dark:text-amber-300 font-medium">
+                                                                        Fitting rolls are currently out of stock — select a roll manually to continue.
+                                                                    </p>
+                                                                )}
+                                                                {!activeSelectedMaterial && fitResult.reason !== 'exceeds_all' && fitResult.reason !== 'out_of_stock' && (
+                                                                    <p className="text-xs text-gray-500 dark:text-gray-400">
+                                                                        Enter Width &amp; Height to auto-select the narrowest in-stock roll that fits.
+                                                                    </p>
+                                                                )}
+                                                            </div>
+                                                        </div>
+                                                    )}
                                                 </div>
                                             </div>
                                         </div>
@@ -881,6 +1200,7 @@ export default function Edit({
                                 })}
                             </div>
                         </div>
+                        </fieldset>
 
                         {/* Submit */}
                         <div className="flex flex-wrap justify-end gap-4 mt-6 items-center">
@@ -901,7 +1221,9 @@ export default function Edit({
                                 </svg>
                                 <span>Back to Orders</span>
                             </Link>
-                            <button type="submit" disabled={processing} className="px-6 py-2 bg-indigo-600 text-white rounded-md hover:bg-indigo-700 transition font-medium text-lg disabled:opacity-50">Save Changes</button>
+                            {!isReadOnly && (
+                                <button type="submit" disabled={processing} className="px-6 py-2 bg-indigo-600 text-white rounded-md hover:bg-indigo-700 transition font-medium text-lg disabled:opacity-50">Save Changes</button>
+                            )}
                         </div>
                     </div>
                 </div>
@@ -1032,6 +1354,122 @@ export default function Edit({
                     )}
                 </div>
             </div>
+
+            {/* Admin-Only Order Activity History */}
+            {Array.isArray(audit_logs) && (
+                <div className="max-w-7xl mx-auto sm:px-6 lg:px-8 pb-12">
+                    <div className="bg-white dark:bg-gray-800 overflow-hidden shadow-sm sm:rounded-lg p-6 border border-gray-100 dark:border-gray-700">
+                        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-gray-200 dark:border-gray-700 pb-4 mb-4">
+                            <div>
+                                <div className="flex flex-wrap items-center gap-2">
+                                    <h3 className="text-lg font-medium text-gray-900 dark:text-gray-100">
+                                        Order Activity History
+                                    </h3>
+                                    <span className="inline-flex items-center px-2 py-0.5 rounded-full text-xs font-semibold bg-indigo-100 text-indigo-800 dark:bg-indigo-900/40 dark:text-indigo-300">
+                                        Admin Only
+                                    </span>
+                                </div>
+                                <p className="text-xs text-gray-500 dark:text-gray-400 mt-1">
+                                    Audit record of who created, edited, cancelled, archived, or updated billing for this order.
+                                </p>
+                            </div>
+                            <Link
+                                href={route('activity-logs.index', { search: order.order_number })}
+                                className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-md border border-gray-300 dark:border-gray-600 text-gray-700 dark:text-gray-200 hover:bg-gray-50 dark:hover:bg-gray-700 transition shrink-0"
+                            >
+                                <span>View in Activity Logs</span>
+                            </Link>
+                        </div>
+
+                        {audit_logs.length > 0 ? (
+                            <div className="space-y-3">
+                                {audit_logs.map((log) => {
+                                    const isExpanded = Boolean(expandedAuditIds[log.id]);
+                                    const hasChanges = Array.isArray(log.changes) && log.changes.length > 0;
+                                    const badgeClass = log.action === 'deleted' || log.action === 'invoice_deleted' || log.action === 'payment_deleted'
+                                        ? 'bg-rose-100 text-rose-800 dark:bg-rose-900/40 dark:text-rose-300'
+                                        : log.action === 'cancelled'
+                                            ? 'bg-amber-100 text-amber-800 dark:bg-amber-900/40 dark:text-amber-300'
+                                            : log.action === 'created' || log.action === 'payment_added' || log.action === 'restored'
+                                                ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-900/40 dark:text-emerald-300'
+                                                : 'bg-blue-100 text-blue-800 dark:bg-blue-900/40 dark:text-blue-300';
+
+                                    return (
+                                        <div key={log.id} className="rounded-lg border border-gray-200 dark:border-gray-700 p-3.5 bg-gray-50/50 dark:bg-gray-900/30">
+                                            <div className="flex flex-wrap items-start justify-between gap-2">
+                                                <div className="space-y-1 min-w-0">
+                                                    <div className="flex flex-wrap items-center gap-2">
+                                                        <span className={`inline-flex px-2 py-0.5 rounded-full text-[11px] font-semibold ${badgeClass}`}>
+                                                            {log.action_label}
+                                                        </span>
+                                                        <span className="text-xs font-semibold text-gray-900 dark:text-white">
+                                                            {log.actor_name || 'System'}
+                                                        </span>
+                                                        <span className="px-1.5 py-0.5 rounded text-[10px] font-semibold uppercase bg-gray-200/70 text-gray-600 dark:bg-gray-700 dark:text-gray-300">
+                                                            {log.actor_role || 'system'}
+                                                        </span>
+                                                        <span className="text-[11px] text-gray-500 dark:text-gray-400">
+                                                            {log.created_at ? new Date(log.created_at).toLocaleString() : '—'}
+                                                        </span>
+                                                    </div>
+                                                    <p className="text-xs text-gray-700 dark:text-gray-300">
+                                                        {log.summary || '—'}
+                                                    </p>
+                                                    {log.reason && (
+                                                        <p className="text-xs font-medium text-rose-700 dark:text-rose-300">
+                                                            Reason: {log.reason}
+                                                        </p>
+                                                    )}
+                                                </div>
+                                                {hasChanges && (
+                                                    <button
+                                                        type="button"
+                                                        aria-expanded={isExpanded}
+                                                        onClick={() => setExpandedAuditIds((prev) => ({ ...prev, [log.id]: !prev[log.id] }))}
+                                                        className="text-xs font-semibold text-indigo-600 hover:text-indigo-800 dark:text-indigo-400 shrink-0"
+                                                    >
+                                                        {isExpanded ? 'Hide Changes' : `View Changes (${log.changes.length})`}
+                                                    </button>
+                                                )}
+                                            </div>
+                                            {isExpanded && hasChanges && (
+                                                <div className="mt-3 overflow-x-auto rounded-md border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-800">
+                                                    <table className="min-w-full divide-y divide-gray-200 dark:divide-gray-700 text-xs">
+                                                        <thead className="bg-gray-50 dark:bg-gray-900/70">
+                                                            <tr>
+                                                                <th scope="col" className="px-3 py-2 text-left font-semibold text-gray-500 dark:text-gray-400">Field</th>
+                                                                <th scope="col" className="px-3 py-2 text-left font-semibold text-gray-500 dark:text-gray-400">Before</th>
+                                                                <th scope="col" className="px-3 py-2 text-left font-semibold text-gray-500 dark:text-gray-400">After</th>
+                                                            </tr>
+                                                        </thead>
+                                                        <tbody className="divide-y divide-gray-100 dark:divide-gray-700/60">
+                                                            {log.changes.map((chg, idx) => (
+                                                                <tr key={idx}>
+                                                                    <td className="px-3 py-2 font-medium text-gray-700 dark:text-gray-200">{chg.label || chg.field}</td>
+                                                                    <td className="px-3 py-2 text-rose-700 dark:text-rose-300">
+                                                                        {chg.before === null || chg.before === undefined || chg.before === '' ? '—' : String(chg.before)}
+                                                                    </td>
+                                                                    <td className="px-3 py-2 text-emerald-700 dark:text-emerald-300 font-medium">
+                                                                        {chg.after === null || chg.after === undefined || chg.after === '' ? '—' : String(chg.after)}
+                                                                    </td>
+                                                                </tr>
+                                                            ))}
+                                                        </tbody>
+                                                    </table>
+                                                </div>
+                                            )}
+                                        </div>
+                                    );
+                                })}
+                            </div>
+                        ) : (
+                            <div className="py-6 text-center text-sm text-gray-500 dark:text-gray-400 border border-dashed border-gray-200 dark:border-gray-700 rounded-lg">
+                                No activity history recorded for this order yet.
+                            </div>
+                        )}
+                    </div>
+                </div>
+            )}
 
             <MaterialWasteModal
                 open={showWasteModal}

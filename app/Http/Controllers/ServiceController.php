@@ -2,6 +2,8 @@
 
 namespace App\Http\Controllers;
 
+use App\Models\Equipment;
+use App\Models\InventoryItem;
 use App\Models\Service;
 use Illuminate\Http\Request;
 use Inertia\Inertia;
@@ -11,15 +13,15 @@ class ServiceController extends Controller
     public function index()
     {
         return Inertia::render('Services/Index', [
-            'services' => Service::latest()->get()
+            'services' => Service::latest()->get(),
         ]);
     }
 
     public function create()
     {
         return Inertia::render('Services/Create', [
-            'inventory_items' => \App\Models\InventoryItem::all(),
-            'equipment' => \App\Models\Equipment::all(),
+            'inventory_items' => InventoryItem::all(),
+            'equipment' => Equipment::all(),
         ]);
     }
 
@@ -32,8 +34,9 @@ class ServiceController extends Controller
             'duration' => 'nullable|date_format:H:i',
             'profit_margin' => 'nullable|numeric',
             'inventory' => 'nullable|array',
-            'inventory.*.id' => 'exists:inventory_items,id',
-            'inventory.*.quantity' => 'numeric|min:0',
+            'inventory.*.id' => 'required|exists:inventory_items,id',
+            'inventory.*.quantity' => 'required|numeric|min:0',
+            'inventory.*.is_selectable' => 'nullable|boolean',
             'equipment' => 'nullable|array',
             'equipment.*.id' => 'exists:equipment,id',
             'equipment.*.hours_used' => 'numeric|min:0',
@@ -53,19 +56,24 @@ class ServiceController extends Controller
             'profit_margin' => $validated['profit_margin'] ?? null,
         ]);
 
-        if (!empty($validated['inventory'])) {
+        $inventoryData = [];
+        if (! empty($validated['inventory'])) {
             foreach ($validated['inventory'] as $item) {
-                $service->inventoryItems()->attach($item['id'], ['quantity' => $item['quantity']]);
+                $inventoryData[$item['id']] = [
+                    'quantity' => $item['quantity'],
+                    'is_selectable' => (bool) ($item['is_selectable'] ?? false),
+                ];
             }
         }
+        $service->inventoryItems()->sync($inventoryData);
 
-        if (!empty($validated['equipment'])) {
+        if (! empty($validated['equipment'])) {
             foreach ($validated['equipment'] as $item) {
                 $service->equipment()->attach($item['id'], ['hours_used' => $item['hours_used']]);
             }
         }
 
-        if (!empty($validated['labor'])) {
+        if (! empty($validated['labor'])) {
             foreach ($validated['labor'] as $row) {
                 $service->labor()->create($row);
             }
@@ -78,8 +86,8 @@ class ServiceController extends Controller
     {
         return Inertia::render('Services/Edit', [
             'service' => $service->load(['inventoryItems', 'equipment', 'labor']),
-            'inventory_items' => \App\Models\InventoryItem::all(),
-            'equipment' => \App\Models\Equipment::all(),
+            'inventory_items' => InventoryItem::all(),
+            'equipment' => Equipment::all(),
         ]);
     }
 
@@ -92,8 +100,9 @@ class ServiceController extends Controller
             'duration' => 'nullable|date_format:H:i',
             'profit_margin' => 'nullable|numeric',
             'inventory' => 'nullable|array',
-            'inventory.*.id' => 'exists:inventory_items,id',
-            'inventory.*.quantity' => 'numeric|min:0',
+            'inventory.*.id' => 'required|exists:inventory_items,id',
+            'inventory.*.quantity' => 'required|numeric|min:0',
+            'inventory.*.is_selectable' => 'nullable|boolean',
             'equipment' => 'nullable|array',
             'equipment.*.id' => 'exists:equipment,id',
             'equipment.*.hours_used' => 'numeric|min:0',
@@ -115,16 +124,19 @@ class ServiceController extends Controller
 
         // Sync Inventory
         $inventoryData = [];
-        if (!empty($validated['inventory'])) {
+        if (! empty($validated['inventory'])) {
             foreach ($validated['inventory'] as $item) {
-                $inventoryData[$item['id']] = ['quantity' => $item['quantity']];
+                $inventoryData[$item['id']] = [
+                    'quantity' => $item['quantity'],
+                    'is_selectable' => (bool) ($item['is_selectable'] ?? false),
+                ];
             }
         }
         $service->inventoryItems()->sync($inventoryData);
 
         // Sync Equipment
         $equipmentData = [];
-        if (!empty($validated['equipment'])) {
+        if (! empty($validated['equipment'])) {
             foreach ($validated['equipment'] as $item) {
                 $equipmentData[$item['id']] = ['hours_used' => $item['hours_used']];
             }
@@ -133,17 +145,19 @@ class ServiceController extends Controller
 
         // Update Labor (delete and recreate for simplicity)
         $service->labor()->delete();
-        if (!empty($validated['labor'])) {
+        if (! empty($validated['labor'])) {
             foreach ($validated['labor'] as $row) {
                 $service->labor()->create($row);
             }
         }
+
         return redirect()->route('services.index')->with('success', 'Service updated successfully.');
     }
 
     public function destroy(Service $service)
     {
         $service->delete();
+
         return redirect()->route('services.index')->with('success', 'Service deleted successfully.');
     }
 }

@@ -136,12 +136,18 @@ export default function Index({
                                                     </td>
                                                     <td className="px-4 py-3 whitespace-nowrap text-xs">
                                                         {waste.order_id && waste.order_number ? (
-                                                            <Link
-                                                                href={route('orders.edit', waste.order_id)}
-                                                                className="font-semibold text-indigo-600 hover:text-indigo-800 dark:text-indigo-400"
-                                                            >
-                                                                {waste.order_number}
-                                                            </Link>
+                                                            waste.order_deleted ? (
+                                                                <span className="font-medium text-gray-500 dark:text-gray-400">
+                                                                    {waste.order_number} (Deleted)
+                                                                </span>
+                                                            ) : (
+                                                                <Link
+                                                                    href={route('orders.edit', waste.order_id)}
+                                                                    className="font-semibold text-indigo-600 hover:text-indigo-800 dark:text-indigo-400"
+                                                                >
+                                                                    {waste.order_number}
+                                                                </Link>
+                                                            )
                                                         ) : (
                                                             <span className="inline-flex px-2 py-0.5 rounded-full text-xs font-medium bg-slate-100 text-slate-700 dark:bg-slate-700 dark:text-slate-200">
                                                                 Shop / General

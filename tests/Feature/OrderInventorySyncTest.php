@@ -276,7 +276,7 @@ test('updating order quantity adjusts inventory by delta and reverting status re
 });
 
 test('deleting an order restores its deducted inventory', function () {
-    $user = User::factory()->create();
+    $user = User::factory()->create(['role' => 'admin']);
     $customer = Customer::create(['name' => 'Test Customer', 'phone' => '09123456789']);
 
     $item = InventoryItem::create([

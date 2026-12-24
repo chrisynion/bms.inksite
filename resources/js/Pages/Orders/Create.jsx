@@ -1,10 +1,17 @@
 import AuthenticatedLayout from '@/Layouts/AuthenticatedLayout';
 import { Head, Link, useForm } from '@inertiajs/react';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { router } from '@inertiajs/react';
 import axios from 'axios';
 import SearchableSelect from '@/Components/SearchableSelect';
 import { calculateItemPricing, calculateOrderPricing } from '@/utils/orderPricing';
+import {
+    estimateMaterialDeduction,
+    findBestFitMaterial,
+    formatSelectableMaterialOption,
+    getSelectableMaterials,
+} from '@/utils/rollSelection';
+import { scrollIntoViewAsync } from '@/utils/scrollIntoViewAsync';
 
 const PRESET_SIZES = [
     { name: 'Custom', w: '', h: '' },
@@ -19,6 +26,14 @@ const PRESET_SIZES = [
 
 export default function Create({ auth, customers, employees, services, payment_modes }) {
     const [deletingKeys, setDeletingKeys] = useState([]);
+    const stickyActionBarRef = useRef(null);
+    const [actionBarHeight, setActionBarHeight] = useState(61);
+    const nextItemKeyRef = useRef(1);
+    const pendingFocusKeyRef = useRef(null);
+    const scrollRequestIdRef = useRef(0);
+    const itemCardRefs = useRef(new Map());
+    const itemServiceInputRefs = useRef(new Map());
+    const [itemAnnouncement, setItemAnnouncement] = useState('');
     const { data, setData, post, processing, errors } = useForm({
         customer_id: '',
         assigned_to: '',
@@ -30,8 +45,31 @@ export default function Create({ auth, customers, employees, services, payment_m
         payment_status: 'unpaid',
         payments: [],
         order_notes: '',
-        items: [{ _key: 'init-0', service_id: '', description: '', quantity: 1, unit_price: 0, discount_type: 'fixed', discount_value: '', width: '', height: '' }]
+        items: [{ _key: 'init-0', service_id: '', selected_inventory_item_id: '', _rollManuallySelected: false, description: '', quantity: 1, unit_price: 0, discount_type: 'fixed', discount_value: '', width: '', height: '' }]
     });
+
+    useEffect(() => {
+        const el = stickyActionBarRef.current;
+        if (!el) return;
+
+        const updateHeight = () => {
+            const measured = Math.floor(el.getBoundingClientRect().height);
+            if (measured > 0) {
+                setActionBarHeight(measured);
+            }
+        };
+
+        updateHeight();
+
+        if (typeof ResizeObserver === 'undefined') {
+            window.addEventListener('resize', updateHeight);
+            return () => window.removeEventListener('resize', updateHeight);
+        }
+
+        const observer = new ResizeObserver(updateHeight);
+        observer.observe(el);
+        return () => observer.disconnect();
+    }, []);
 
     const [showQuickCustomer, setShowQuickCustomer] = useState(false);
     const [quickCust, setQuickCust] = useState({ name: '', phone: '' });
@@ -72,11 +110,65 @@ export default function Create({ auth, customers, employees, services, payment_m
     };
 
     const addItem = () => {
-        setData('items', [
-            ...data.items,
-            { _key: `new-${Date.now()}`, service_id: '', description: '', quantity: 1, unit_price: 0, discount_type: 'fixed', discount_value: '', width: '', height: '' },
-        ]);
+        const newKey = `new-${Date.now()}-${nextItemKeyRef.current++}`;
+        pendingFocusKeyRef.current = newKey;
+        setData(d => ({
+            ...d,
+            items: [
+                ...d.items,
+                {
+                    _key: newKey,
+                    service_id: '',
+                    selected_inventory_item_id: '',
+                    _rollManuallySelected: false,
+                    description: '',
+                    quantity: 1,
+                    unit_price: 0,
+                    discount_type: 'fixed',
+                    discount_value: '',
+                    width: '',
+                    height: '',
+                },
+            ],
+        }));
     };
+
+    useEffect(() => {
+        const targetKey = pendingFocusKeyRef.current;
+        if (!targetKey) return;
+
+        const targetIndex = data.items.findIndex(item => item._key === targetKey);
+        if (targetIndex === -1) return;
+
+        const cardEl = itemCardRefs.current.get(targetKey);
+        if (!cardEl) return;
+
+        pendingFocusKeyRef.current = null;
+        setItemAnnouncement(`Line item #${targetIndex + 1} added.`);
+
+        const requestId = ++scrollRequestIdRef.current;
+        const prefersReducedMotion =
+            typeof window !== 'undefined' &&
+            window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+        let cancelled = false;
+
+        (async () => {
+            await scrollIntoViewAsync(cardEl, {
+                behavior: prefersReducedMotion ? 'auto' : 'smooth',
+                block: 'start',
+            });
+
+            if (cancelled || requestId !== scrollRequestIdRef.current) return;
+
+            const serviceInput = itemServiceInputRefs.current.get(targetKey);
+            serviceInput?.focus({ preventScroll: true });
+        })();
+
+        return () => {
+            cancelled = true;
+        };
+    }, [data.items]);
 
     const removeItem = (index) => {
         const itemKey = data.items[index]._key;
@@ -111,11 +203,37 @@ export default function Create({ auth, customers, employees, services, payment_m
                 const updated = { ...item, [field]: value };
 
                 // Auto-fill price and description when service is chosen
-                if (field === 'service_id' && value) {
-                    const service = services.find(s => s.id == value);
-                    if (service) {
-                        updated.unit_price = service.price;
-                        updated.description = updated.description || service.name;
+                if (field === 'service_id') {
+                    updated.selected_inventory_item_id = '';
+                    updated._rollManuallySelected = false;
+
+                    if (value) {
+                        const service = services.find(s => s.id == value);
+                        if (service) {
+                            updated.unit_price = service.price;
+                            updated.description = updated.description || service.name;
+                            const selectable = getSelectableMaterials(service);
+                            if (selectable.length > 0) {
+                                const fit = findBestFitMaterial(selectable, updated.width, updated.height, updated.quantity);
+                                if (fit.bestFit) {
+                                    updated.selected_inventory_item_id = fit.bestFit.id;
+                                }
+                            }
+                        }
+                    }
+                } else if (field === 'selected_inventory_item_id') {
+                    updated.selected_inventory_item_id = value || '';
+                    updated._rollManuallySelected = Boolean(value);
+                } else if ((field === 'width' || field === 'height' || field === 'quantity') && !updated._rollManuallySelected) {
+                    const service = services.find(s => s.id == updated.service_id);
+                    const selectable = getSelectableMaterials(service);
+                    if (selectable.length > 0) {
+                        const fit = findBestFitMaterial(selectable, updated.width, updated.height, updated.quantity);
+                        if (fit.bestFit) {
+                            updated.selected_inventory_item_id = fit.bestFit.id;
+                        } else if (fit.reason === 'exceeds_all') {
+                            updated.selected_inventory_item_id = '';
+                        }
                     }
                 }
 
@@ -170,9 +288,44 @@ export default function Create({ auth, customers, employees, services, payment_m
     return (
         <AuthenticatedLayout user={auth.user} header={<h2 className="font-semibold text-xl text-gray-800 dark:text-gray-200 leading-tight">Create Order</h2>}>
             <Head title="Create Order" />
-            <div className="py-12">
-                <div className="max-w-7xl mx-auto sm:px-6 lg:px-8">
-                    <form onSubmit={submit} className="space-y-6">
+            <form onSubmit={submit}>
+                {/* Sticky Action Bar */}
+                <div ref={stickyActionBarRef} className="sticky top-14 z-[25] bg-white/95 dark:bg-gray-800/95 backdrop-blur shadow-sm border-b border-gray-200 dark:border-gray-700 py-3 mb-4 transition-all">
+                    <div className="max-w-7xl mx-auto sm:px-6 lg:px-8 px-4 flex flex-wrap items-center justify-between gap-4">
+                        <div className="flex items-center gap-3 flex-wrap">
+                            <span className="text-xs uppercase tracking-wider text-gray-500 dark:text-gray-400 font-bold">Grand Total:</span>
+                            <span className="text-2xl font-black text-gray-900 dark:text-white">
+                                ₱{parseFloat(data.order_total || 0).toFixed(2)}
+                            </span>
+                            {orderPricing.totalDiscountAmount > 0 && (
+                                <span className="inline-flex items-center px-2 py-0.5 rounded-full text-xs font-semibold bg-emerald-100 text-emerald-800 dark:bg-emerald-900/50 dark:text-emerald-300">
+                                    Disc: -₱{orderPricing.totalDiscountAmount.toFixed(2)}
+                                </span>
+                            )}
+                        </div>
+                        <div className="flex items-center gap-3 flex-wrap">
+                            <Link
+                                href={route('orders.index')}
+                                className="inline-flex items-center gap-1.5 px-4 py-2 border border-gray-300 dark:border-gray-600 rounded-md text-gray-700 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-700 transition text-sm font-medium"
+                            >
+                                <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+                                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M10 19l-7-7m0 0l7-7m-7 7h18" />
+                                </svg>
+                                <span>Cancel</span>
+                            </Link>
+                            <button
+                                type="submit"
+                                disabled={processing}
+                                className="px-5 py-2 bg-green-600 hover:bg-green-700 text-white rounded-md transition font-medium text-sm shadow disabled:opacity-50 inline-flex items-center gap-1.5 focus:outline-none focus-visible:ring-2 focus-visible:ring-green-500 focus-visible:ring-offset-2 dark:focus-visible:ring-offset-gray-800"
+                            >
+                                {processing ? 'Creating...' : 'Create Order'}
+                            </button>
+                        </div>
+                    </div>
+                </div>
+
+                <div className="pb-12">
+                    <div className="max-w-7xl mx-auto sm:px-6 lg:px-8 space-y-6">
                         
                         {/* Master Order Info */}
                         <div className="bg-white dark:bg-gray-800 overflow-visible shadow-sm flex flex-col sm:rounded-lg p-6 border border-gray-100 dark:border-gray-700">
@@ -434,21 +587,72 @@ export default function Create({ auth, customers, employees, services, payment_m
                         </div>
 
                         {/* Order Items */}
-                        <div className="bg-white dark:bg-gray-800 overflow-visible shadow-sm flex flex-col sm:rounded-lg p-6 border border-gray-100 dark:border-gray-700">
-                            <div className="flex justify-between items-center mb-4 border-b pb-2 dark:border-gray-700">
-                                <h3 className="text-lg font-medium text-gray-900 dark:text-gray-100">Line Items</h3>
-                                <button type="button" onClick={addItem} className="px-3 py-1 bg-indigo-600 text-white text-sm rounded hover:bg-indigo-700 transition">
-                                    + Add Item
-                                </button>
+                        <div
+                            className="line-items-section bg-white dark:bg-gray-800 overflow-visible shadow-sm sm:rounded-lg px-6 pb-6 pt-0 border border-gray-100 dark:border-gray-700"
+                            style={{
+                                '--line-items-sticky-top': `calc(3.5rem + ${actionBarHeight}px)`,
+                                '--line-items-scroll-margin-top': `calc(3.5rem + ${actionBarHeight}px + 5rem)`,
+                            }}
+                        >
+                            <div className="line-items-sticky-container sticky z-20 -mx-6 mb-5">
+                                <div className="line-items-sticky-bar flex flex-wrap items-center justify-between gap-3 px-6 py-3.5 bg-white/95 dark:bg-gray-800/95 backdrop-blur-sm border-b border-gray-200 dark:border-gray-700 sm:rounded-t-lg transition-shadow duration-200">
+                                    <div className="flex items-center gap-2.5">
+                                        <h3 className="text-lg font-medium text-gray-900 dark:text-gray-100">Line Items</h3>
+                                        <span className="inline-flex items-center px-2 py-0.5 rounded-full text-xs font-semibold bg-indigo-50 text-indigo-700 dark:bg-indigo-950/60 dark:text-indigo-300 border border-indigo-200/70 dark:border-indigo-800/70">
+                                            {data.items.length} {data.items.length === 1 ? 'item' : 'items'}
+                                        </span>
+                                    </div>
+                                    <div className="flex items-center gap-3">
+                                        <span className="hidden sm:inline text-xs font-medium text-gray-500 dark:text-gray-400">
+                                            Subtotal:{' '}
+                                            <span className="font-semibold text-gray-900 dark:text-gray-100">
+                                                ₱{orderPricing.itemsSubtotal.toFixed(2)}
+                                            </span>
+                                        </span>
+                                        <button
+                                            type="button"
+                                            onClick={addItem}
+                                            className="inline-flex items-center gap-1.5 px-3.5 py-1.5 bg-indigo-600 text-white text-sm font-medium rounded-md shadow-xs hover:bg-indigo-700 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 focus-visible:ring-offset-2 dark:focus-visible:ring-offset-gray-800 transition"
+                                        >
+                                            <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+                                                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M12 4.5v15m7.5-7.5h-15" />
+                                            </svg>
+                                            <span>Add Item</span>
+                                        </button>
+                                    </div>
+                                </div>
                             </div>
-                            
+
+                            <div className="sr-only" role="status" aria-live="polite" aria-atomic="true">
+                                {itemAnnouncement}
+                            </div>
+
                             {errors.items && <div className="text-red-500 mb-4">{errors.items}</div>}
 
-                                    <div className="space-y-6">
+                                    <div className="relative z-0 space-y-6">
                                         {data.items.map((item, index) => {
                                             const isDeleting = deletingKeys.includes(item._key);
                                             const isEven = index % 2 === 0;
-                                            const serviceName = services.find(s => s.id == item.service_id)?.name;
+                                            const selectedService = services.find(s => s.id == item.service_id);
+                                            const serviceName = selectedService?.name;
+                                            const selectableMaterials = getSelectableMaterials(selectedService);
+                                            const fitResult = findBestFitMaterial(selectableMaterials, item.width, item.height, item.quantity);
+                                            const bestFitId = fitResult.bestFit?.id ?? null;
+                                            const showMaterialSelector = selectableMaterials.length > 0;
+                                            const isRollRequired = ['in_progress', 'ready', 'completed'].includes(data.status) && selectableMaterials.length > 0;
+                                            const activeSelectedMaterial = selectableMaterials.find(m => String(m.id) === String(item.selected_inventory_item_id)) || null;
+                                            const estimatedDeduction = activeSelectedMaterial
+                                                ? estimateMaterialDeduction(activeSelectedMaterial, item.width, item.height, item.quantity)
+                                                : 0;
+                                            const availableStock = activeSelectedMaterial ? parseFloat(activeSelectedMaterial.stock || 0) : null;
+                                            const exceedsStock = activeSelectedMaterial && availableStock !== null && estimatedDeduction > availableStock;
+                                            const rollError = errors[`items.${index}.selected_inventory_item_id`];
+                                            const rollSelectId = `item-roll-${item._key}`;
+                                            const rollErrorId = `item-roll-error-${item._key}`;
+                                            const rollHelpId = `item-roll-help-${item._key}`;
+                                            const selectedRollWidth = activeSelectedMaterial && parseFloat(activeSelectedMaterial.roll_width) > 0
+                                                ? ` ${parseFloat(activeSelectedMaterial.roll_width)}${activeSelectedMaterial.roll_width_unit || 'ft'}`
+                                                : '';
                                             const hasDims = item.width && item.height;
                                             const itemPricing = orderPricing.items[index] || calculateItemPricing(item);
                                             const itemTotal = itemPricing.netTotal.toFixed(2);
@@ -464,7 +668,15 @@ export default function Create({ auth, customers, employees, services, payment_m
 
                                             return (
                                                 <div 
-                                                    key={item._key} 
+                                                    key={item._key}
+                                                    data-line-item-card=""
+                                                    ref={(el) => {
+                                                        if (el) {
+                                                            itemCardRefs.current.set(item._key, el);
+                                                        } else {
+                                                            itemCardRefs.current.delete(item._key);
+                                                        }
+                                                    }}
                                                     className={`relative rounded-xl border-2 transition-all duration-300 shadow-sm hover:shadow-md ${
                                                         isEven 
                                                             ? 'bg-white dark:bg-gray-800 border-indigo-200 dark:border-indigo-900/60 border-l-8 border-l-indigo-600 dark:border-l-indigo-500' 
@@ -505,6 +717,11 @@ export default function Create({ auth, customers, employees, services, payment_m
                                                                 {(serviceName || item.description) && (
                                                                     <span className="text-xs opacity-75 font-medium truncate max-w-xs md:max-w-md">
                                                                         • {serviceName || item.description} {hasDims ? `(${item.width} × ${item.height} ft)` : ''}
+                                                                    </span>
+                                                                )}
+                                                                {activeSelectedMaterial && (
+                                                                    <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-semibold bg-white/90 dark:bg-gray-800 text-indigo-700 dark:text-indigo-300 border border-indigo-200/80 dark:border-indigo-800">
+                                                                        Roll: {activeSelectedMaterial.name}{selectedRollWidth}
                                                                     </span>
                                                                 )}
                                                             </div>
@@ -554,6 +771,13 @@ export default function Create({ auth, customers, employees, services, payment_m
                                                                     onChange={(val) => updateItem(index, 'service_id', val)}
                                                                     placeholder="-- Search Service --"
                                                                     className="mt-1"
+                                                                    inputRef={(el) => {
+                                                                        if (el) {
+                                                                            itemServiceInputRefs.current.set(item._key, el);
+                                                                        } else {
+                                                                            itemServiceInputRefs.current.delete(item._key);
+                                                                        }
+                                                                    }}
                                                                 />
                                                             </div>
                                                             <div className="col-span-4 md:col-span-2">
@@ -687,6 +911,65 @@ export default function Create({ auth, customers, employees, services, payment_m
                                                                     <input type="text" value={item.description} onChange={e => updateItem(index, 'description', e.target.value)} placeholder="e.g. Glossy finish, eyelets every 1ft" className="block w-full rounded-md border-gray-300 shadow-sm dark:bg-gray-800 dark:border-gray-600 dark:text-gray-300 text-xs focus:ring-indigo-500 focus:border-indigo-500" />
                                                                 </div>
                                                             </div>
+                                                            {showMaterialSelector && (
+                                                                <div className="mt-3 pt-3 border-t border-gray-200/80 dark:border-gray-700/80">
+                                                                    <div className="flex flex-wrap items-center justify-between gap-2 mb-1">
+                                                                        <label htmlFor={rollSelectId} className="block text-[11px] font-semibold text-indigo-700 dark:text-indigo-300 uppercase">
+                                                                            Roll / Material Size {isRollRequired ? <span className="text-red-500">*</span> : <span className="normal-case font-normal text-gray-500 dark:text-gray-400">(Optional for Quote/Pending)</span>}
+                                                                        </label>
+                                                                        {bestFitId !== null && String(item.selected_inventory_item_id) === String(bestFitId) && !item._rollManuallySelected && (
+                                                                            <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-semibold bg-indigo-100 text-indigo-700 dark:bg-indigo-900/50 dark:text-indigo-300">
+                                                                                Auto-fitted
+                                                                            </span>
+                                                                        )}
+                                                                    </div>
+                                                                    <SearchableSelect
+                                                                        id={rollSelectId}
+                                                                        name={`items.${index}.selected_inventory_item_id`}
+                                                                        options={[
+                                                                            { id: '', name: '-- Select Roll / Material Size --' },
+                                                                            ...selectableMaterials.map(m => ({
+                                                                                id: m.id,
+                                                                                name: formatSelectableMaterialOption(m, bestFitId !== null && String(m.id) === String(bestFitId)),
+                                                                            })),
+                                                                        ]}
+                                                                        value={item.selected_inventory_item_id || ''}
+                                                                        onChange={val => updateItem(index, 'selected_inventory_item_id', val)}
+                                                                        placeholder="-- Select Roll / Material Size --"
+                                                                        ariaInvalid={rollError ? 'true' : 'false'}
+                                                                        ariaDescribedBy={rollError ? rollErrorId : rollHelpId}
+                                                                    />
+                                                                    {rollError && (
+                                                                        <p id={rollErrorId} role="alert" className="text-red-600 dark:text-red-400 text-xs font-medium mt-1">
+                                                                            {rollError}
+                                                                        </p>
+                                                                    )}
+                                                                    <div id={rollHelpId} className="mt-1.5 space-y-1">
+                                                                        {activeSelectedMaterial && (
+                                                                            <p className={`text-xs ${exceedsStock ? 'text-amber-700 dark:text-amber-300 font-medium' : 'text-gray-600 dark:text-gray-400'}`}>
+                                                                                Est. deduction: <span className="font-semibold">{estimatedDeduction.toFixed(2)} {activeSelectedMaterial.form || 'units'}</span>
+                                                                                {' • '}Remaining stock: <span className="font-semibold">{availableStock} {activeSelectedMaterial.form || 'units'}</span>
+                                                                                {exceedsStock && ' — Warning: exceeds available stock!'}
+                                                                            </p>
+                                                                        )}
+                                                                        {fitResult.reason === 'exceeds_all' && !item.selected_inventory_item_id && (
+                                                                            <p className="text-xs text-amber-700 dark:text-amber-300 font-medium">
+                                                                                Dimensions exceed available roll widths — pick a roll manually if tiling.
+                                                                            </p>
+                                                                        )}
+                                                                        {!activeSelectedMaterial && fitResult.reason === 'out_of_stock' && (
+                                                                            <p className="text-xs text-amber-700 dark:text-amber-300 font-medium">
+                                                                                Fitting rolls are currently out of stock — select a roll manually to continue.
+                                                                            </p>
+                                                                        )}
+                                                                        {!activeSelectedMaterial && fitResult.reason !== 'exceeds_all' && fitResult.reason !== 'out_of_stock' && (
+                                                                            <p className="text-xs text-gray-500 dark:text-gray-400">
+                                                                                Enter Width &amp; Height to auto-select the narrowest in-stock roll that fits.
+                                                                            </p>
+                                                                        )}
+                                                                    </div>
+                                                                </div>
+                                                            )}
                                                         </div>
                                                     </div>
                                                 </div>
@@ -705,12 +988,12 @@ export default function Create({ auth, customers, employees, services, payment_m
                                     </span>
                                 )}
                             </div>
-                            <Link href={route('orders.index')} className="px-4 py-2 border rounded-md text-gray-600 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-700 transition">Cancel</Link>
-                            <button type="submit" disabled={processing} className="px-6 py-2 bg-green-600 text-white rounded-md hover:bg-green-700 transition font-medium text-lg disabled:opacity-50">Create Order</button>
+                            <Link href={route('orders.index')} className="px-4 py-2 border border-gray-300 dark:border-gray-600 rounded-md text-gray-700 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-700 transition font-medium">Cancel</Link>
+                            <button type="submit" disabled={processing} className="px-6 py-2 bg-green-600 text-white rounded-md hover:bg-green-700 transition font-medium text-lg disabled:opacity-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-green-500 focus-visible:ring-offset-2 dark:focus-visible:ring-offset-gray-900">{processing ? 'Creating...' : 'Create Order'}</button>
                         </div>
-                    </form>
+                    </div>
                 </div>
-            </div>
+            </form>
 
             {/* Quick Customer Modal */}
             {showQuickCustomer && (

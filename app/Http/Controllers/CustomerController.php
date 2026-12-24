@@ -11,7 +11,7 @@ class CustomerController extends Controller
     public function index()
     {
         return Inertia::render('Customers/Index', [
-            'customers' => Customer::withCount('orders')->latest()->get()
+            'customers' => Customer::withCount('orders')->latest()->get(),
         ]);
     }
 
@@ -47,17 +47,17 @@ class CustomerController extends Controller
     public function edit(Customer $customer)
     {
         return Inertia::render('Customers/Edit', [
-            'customer' => $customer
+            'customer' => $customer,
         ]);
     }
 
     public function update(Request $request, Customer $customer)
     {
         $validated = $request->validate([
-            'name' => 'required|string|max:255|unique:customers,name,' . $customer->id,
+            'name' => 'required|string|max:255|unique:customers,name,'.$customer->id,
             'company_name' => 'nullable|string|max:255',
-            'email' => 'nullable|email|max:255|unique:customers,email,' . $customer->id,
-            'phone' => 'nullable|string|max:50|unique:customers,phone,' . $customer->id,
+            'email' => 'nullable|email|max:255|unique:customers,email,'.$customer->id,
+            'phone' => 'nullable|string|max:50|unique:customers,phone,'.$customer->id,
             'address' => 'nullable|string',
             'notes' => 'nullable|string',
         ], [
@@ -67,16 +67,18 @@ class CustomerController extends Controller
         ]);
 
         $customer->update($validated);
+
         return redirect()->route('customers.index')->with('success', 'Customer updated successfully.');
     }
 
     public function destroy(Customer $customer)
     {
-        if ($customer->orders()->count() > 0) {
-            return back()->with('error', 'Cannot delete customer with existing orders. Please re-assign or delete orders first.');
+        if ($customer->orders()->withTrashed()->count() > 0) {
+            return back()->with('error', 'Cannot delete customer with existing or archived orders. Please re-assign or remove orders first.');
         }
 
         $customer->delete();
+
         return redirect()->route('customers.index')->with('success', 'Customer deleted successfully.');
     }
 }

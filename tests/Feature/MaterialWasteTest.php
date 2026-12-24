@@ -349,7 +349,7 @@ test('cancelling, reverting, or deleting an order restores planned item stock bu
     ]);
     expect($material->fresh()->stock)->toBe(48);
 
-    // Move to in_progress again (42), then delete the order -> restores 6 planned sheets (48), waste log preserved with order_id = null
+    // Move to in_progress again (42), then soft-delete the order -> restores 6 planned sheets (48), waste log preserved and linked to trashed order
     $this->actingAs($admin)->put(route('orders.update', $order->id), [
         'customer_id' => $customer->id,
         'order_date' => now()->toDateString(),
@@ -369,9 +369,11 @@ test('cancelling, reverting, or deleting an order restores planned item stock bu
 
     $this->actingAs($admin)->delete(route('orders.destroy', $order->id))->assertRedirect();
 
-    expect($material->fresh()->stock)->toBe(48);
-    $preservedWaste = MaterialWaste::firstOrFail();
-    expect($preservedWaste->order_id)->toBeNull()
+    expect($order->fresh()->trashed())->toBeTrue()
+        ->and($material->fresh()->stock)->toBe(48);
+    $preservedWaste = MaterialWaste::with('order')->firstOrFail();
+    expect($preservedWaste->order_id)->toBe($order->id)
+        ->and($preservedWaste->order->order_number)->toBe($order->order_number)
         ->and((float) $preservedWaste->deducted_amount)->toBe(2.0);
 });
 

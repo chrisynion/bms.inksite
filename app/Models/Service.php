@@ -8,14 +8,16 @@ use Illuminate\Database\Eloquent\SoftDeletes;
 class Service extends Model
 {
     use SoftDeletes;
+
     protected $guarded = [];
-    
+
     protected $casts = [
         'tags' => 'array',
     ];
+
     public function inventoryItems()
     {
-        return $this->belongsToMany(InventoryItem::class, 'service_inventory')->withPivot('quantity');
+        return $this->belongsToMany(InventoryItem::class, 'service_inventory')->withPivot(['quantity', 'is_selectable']);
     }
 
     public function equipment()

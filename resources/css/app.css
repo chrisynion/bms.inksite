@@ -38,6 +38,32 @@ dialog::backdrop {
     overscroll-behavior: contain;
 }
 
+.line-items-section {
+    overflow-anchor: none;
+}
+
+.line-items-section [data-line-item-card],
+.line-items-section :is(input, select, textarea, button, [tabindex]) {
+    scroll-margin-top: var(--line-items-scroll-margin-top, 8.5rem);
+}
+
+.line-items-sticky-container {
+    top: var(--line-items-sticky-top, 3.5rem);
+    container-type: scroll-state;
+    container-name: line-items-header;
+}
+
+@container line-items-header scroll-state(stuck: top) {
+    .line-items-sticky-bar {
+        border-radius: 0;
+        box-shadow: 0 4px 12px -2px rgb(15 23 42 / 0.12);
+    }
+
+    :is(.dark) .line-items-sticky-bar {
+        box-shadow: 0 4px 14px -2px rgb(0 0 0 / 0.45);
+    }
+}
+
 @media print {
     :root,
     :root.dark,

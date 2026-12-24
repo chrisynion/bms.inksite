@@ -29,14 +29,14 @@ class User extends Authenticatable
             'password' => 'hashed',
         ];
     }
-    
-    public function employee() 
+
+    public function employee()
     {
-        return $this->belongsTo(\App\Models\Employee::class);
+        return $this->belongsTo(Employee::class);
     }
-    
-    public function isAdmin() 
+
+    public function isAdmin(): bool
     {
-        return $this->role === 'admin';
+        return strtolower((string) $this->role) === 'admin';
     }
 }

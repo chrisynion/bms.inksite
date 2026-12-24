@@ -7,17 +7,22 @@ use App\Models\Employee;
 use App\Models\InventoryItem;
 use App\Models\MaterialWaste;
 use App\Models\Order;
+use App\Models\OrderAuditLog;
 use App\Models\OrderItem;
 use App\Models\Service;
 use App\Models\Setting;
+use App\Services\OrderAuditService;
 use Carbon\Carbon;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
 use Inertia\Inertia;
 
 class OrderController extends Controller
 {
+    public function __construct(protected OrderAuditService $auditService) {}
+
     public function index(Request $request)
     {
         $period = $request->query('period', 'current_month');
@@ -55,27 +60,40 @@ class OrderController extends Controller
         }
 
         $isAdmin = $request->user()?->isAdmin() ?? false;
+        $view = ($isAdmin && $request->query('view') === 'deleted') ? 'deleted' : 'active';
 
-        $query = Order::with(['customer', 'employee', 'payments'])
-            ->withSum('items as item_discounts_total', 'discount_amount')
-            ->withCount('materialWastes');
+        if ($view === 'deleted') {
+            $orders = Order::onlyTrashed()
+                ->with(['customer', 'employee', 'payments', 'deletedBy:id,name'])
+                ->withSum('items as item_discounts_total', 'discount_amount')
+                ->withCount('materialWastes')
+                ->withSum('materialWastes as waste_cost_total', 'total_cost')
+                ->orderByDesc('deleted_at')
+                ->get();
+        } else {
+            $query = Order::with(['customer', 'employee', 'payments'])
+                ->withSum('items as item_discounts_total', 'discount_amount')
+                ->withCount('materialWastes');
 
-        if ($isAdmin) {
-            $query->withSum('materialWastes as waste_cost_total', 'total_cost');
+            if ($isAdmin) {
+                $query->withSum('materialWastes as waste_cost_total', 'total_cost');
+            }
+
+            if ($startDate && $endDate) {
+                $query->where(function ($q) use ($startDate, $endDate) {
+                    $q->whereBetween('order_date', [$startDate, $endDate])
+                        ->orWhere(function ($sub) use ($startDate, $endDate) {
+                            $sub->whereNull('order_date')
+                                ->whereDate('created_at', '>=', $startDate)
+                                ->whereDate('created_at', '<=', $endDate);
+                        });
+                });
+            }
+
+            $orders = $query->orderBy('order_date', 'desc')->orderBy('created_at', 'desc')->get();
         }
 
-        if ($startDate && $endDate) {
-            $query->where(function ($q) use ($startDate, $endDate) {
-                $q->whereBetween('order_date', [$startDate, $endDate])
-                    ->orWhere(function ($sub) use ($startDate, $endDate) {
-                        $sub->whereNull('order_date')
-                            ->whereDate('created_at', '>=', $startDate)
-                            ->whereDate('created_at', '<=', $endDate);
-                    });
-            });
-        }
-
-        $orders = $query->orderBy('order_date', 'desc')->orderBy('created_at', 'desc')->get();
+        $orders->each(fn (Order $order) => $order->setAttribute('is_locked_for_staff', $order->isLockedForStaff()));
 
         return Inertia::render('Orders/Index', [
             'orders' => $orders,
@@ -83,7 +101,10 @@ class OrderController extends Controller
                 'period' => $period,
                 'start_date' => $startDate,
                 'end_date' => $endDate,
+                'view' => $view,
             ],
+            'can_delete_orders' => $isAdmin,
+            'deleted_orders_count' => $isAdmin ? Order::onlyTrashed()->count() : 0,
         ]);
     }
 
@@ -98,7 +119,7 @@ class OrderController extends Controller
         return Inertia::render('Orders/Create', [
             'customers' => Customer::orderBy('name')->get(),
             'employees' => Employee::orderBy('name')->get(),
-            'services' => Service::all(),
+            'services' => $this->loadServicesForOrderForm(),
             'payment_modes' => $paymentModeNames,
         ]);
     }
@@ -150,6 +171,8 @@ class OrderController extends Controller
             'payment_amount' => $paymentAmount,
             'fully_paid_at' => $isFullyPaid ? now() : null,
             'order_notes' => $validated['order_notes'] ?? null,
+            'created_by' => $request->user()?->id,
+            'updated_by' => $request->user()?->id,
         ]);
 
         if (! empty($validated['payments'])) {
@@ -167,6 +190,7 @@ class OrderController extends Controller
             $itemPricing = $pricing['items'][$idx];
             $order->items()->create([
                 'service_id' => $item['service_id'] ?? null,
+                'selected_inventory_item_id' => $item['selected_inventory_item_id'] ?? null,
                 'description' => $item['description'] ?? '',
                 'quantity' => $item['quantity'],
                 'width' => $item['width'] ?? null,
@@ -183,6 +207,8 @@ class OrderController extends Controller
             $order->syncInventory();
         }
 
+        $this->auditService->logCreated($order->fresh(), $request->user(), $request);
+
         return redirect()->route('orders.index')->with('success', 'Order created successfully.');
     }
 
@@ -196,14 +222,35 @@ class OrderController extends Controller
             return is_array($mode) && isset($mode['name']) ? $mode['name'] : (is_string($mode) ? $mode : 'Unknown');
         }, $paymentModes);
 
-        $order->load(['items', 'invoice', 'payments']);
+        $order->load(['items.selectedInventoryItem:id,name,form,stock,roll_width,roll_width_unit', 'invoice', 'payments']);
 
-        $itemsWithMaterials = $order->items()->with('service.inventoryItems:id')->get();
+        $itemsWithMaterials = $order->items()->with(['service.inventoryItems' => function ($q) {
+            $q->select('inventory_items.id');
+        }])->get();
         $orderItemMaterials = [];
         $orderMaterialIds = [];
 
         foreach ($itemsWithMaterials as $orderItem) {
-            $materialIds = $orderItem->service?->inventoryItems?->pluck('id')->values()->all() ?? [];
+            $fixedIds = [];
+            $selectableIds = [];
+
+            foreach ($orderItem->service?->inventoryItems ?? [] as $material) {
+                if ((bool) ($material->pivot->is_selectable ?? false)) {
+                    $selectableIds[] = (int) $material->id;
+                } else {
+                    $fixedIds[] = (int) $material->id;
+                }
+            }
+
+            if ($orderItem->selected_inventory_item_id) {
+                $materialIds = array_values(array_unique(array_merge(
+                    [(int) $orderItem->selected_inventory_item_id],
+                    $fixedIds
+                )));
+            } else {
+                $materialIds = array_values(array_unique(array_merge($fixedIds, $selectableIds)));
+            }
+
             $orderItemMaterials[$orderItem->id] = $materialIds;
             foreach ($materialIds as $materialId) {
                 $orderMaterialIds[] = $materialId;
@@ -219,11 +266,24 @@ class OrderController extends Controller
             ? ['id', 'name', 'form', 'stock', 'price', 'price_sqft']
             : ['id', 'name', 'form', 'stock'];
 
+        $isLockedForStaff = $order->isLockedForStaff();
+        $canEditOrder = $isAdmin || ! $isLockedForStaff;
+        $staffLockReason = $isLockedForStaff ? $order->getStaffLockReason() : null;
+        $auditLogs = $isAdmin
+            ? $order->auditLogs()
+                ->with('order:id,order_number,deleted_at')
+                ->limit(50)
+                ->get()
+                ->map(fn (OrderAuditLog $log) => $log->toFrontendArray())
+                ->values()
+                ->all()
+            : null;
+
         return Inertia::render('Orders/Edit', [
             'order' => $order,
             'customers' => Customer::orderBy('name')->get(),
             'employees' => Employee::orderBy('name')->get(),
-            'services' => Service::withTrashed()->get(),
+            'services' => $this->loadServicesForOrderForm(true),
             'payment_modes' => $paymentModeNames,
             'material_wastes' => $wastes->map(fn (MaterialWaste $waste) => $waste->toFrontendArray($isAdmin))->values()->all(),
             'waste_summary' => [
@@ -235,13 +295,23 @@ class OrderController extends Controller
             'order_item_materials' => $orderItemMaterials,
             'waste_reasons' => MaterialWaste::REASONS,
             'can_manage_waste' => $isAdmin,
+            'can_edit_order' => $canEditOrder,
+            'is_locked_for_staff' => $isLockedForStaff,
+            'staff_lock_reason' => $staffLockReason,
+            'can_delete_order' => $isAdmin,
+            'audit_logs' => $auditLogs,
         ]);
     }
 
     public function update(Request $request, Order $order)
     {
-        $validated = $this->validateOrderRequest($request, true);
+        if (! ($request->user()?->isAdmin() ?? false) && $order->isLockedForStaff()) {
+            abort(403, $order->getStaffLockReason() ?? 'This order is locked and can only be modified by an administrator.');
+        }
+
+        $validated = $this->validateOrderRequest($request, true, $order);
         $pricing = $this->calculateOrderPricing($validated);
+        $beforeState = $this->auditService->captureState($order);
 
         $paymentAmount = 0;
         if (! empty($validated['payments'])) {
@@ -283,6 +353,7 @@ class OrderController extends Controller
             'payment_amount' => $paymentAmount,
             'fully_paid_at' => $fullyPaidAt,
             'order_notes' => $validated['order_notes'] ?? null,
+            'updated_by' => $request->user()?->id,
         ]);
 
         // Sync payments
@@ -318,6 +389,7 @@ class OrderController extends Controller
             $isNew = ! $existingItem;
             $specsChanged = $existingItem && (
                 (int) ($existingItem->service_id ?? 0) !== (int) ($item['service_id'] ?? 0) ||
+                (int) ($existingItem->selected_inventory_item_id ?? 0) !== (int) ($item['selected_inventory_item_id'] ?? 0) ||
                 (float) $existingItem->quantity !== (float) $item['quantity'] ||
                 (float) ($existingItem->width ?? 0) !== (float) ($item['width'] ?? 0) ||
                 (float) ($existingItem->height ?? 0) !== (float) ($item['height'] ?? 0)
@@ -327,6 +399,7 @@ class OrderController extends Controller
                 ['id' => $item['id'] ?? null],
                 [
                     'service_id' => $item['service_id'] ?? null,
+                    'selected_inventory_item_id' => $item['selected_inventory_item_id'] ?? null,
                     'description' => $item['description'] ?? '',
                     'quantity' => $item['quantity'],
                     'width' => $item['width'] ?? null,
@@ -359,13 +432,35 @@ class OrderController extends Controller
             ]);
         }
 
+        $afterState = $this->auditService->captureState($order->fresh());
+        $this->auditService->logUpdated($order->fresh(), $beforeState, $afterState, $request->user(), $request);
+
         return redirect()->route('orders.edit', $order->id)->with('success', 'Order updated successfully.');
+    }
+
+    /**
+     * Load services with non-sensitive inventory metadata for order forms.
+     */
+    private function loadServicesForOrderForm(bool $withTrashed = false)
+    {
+        $query = $withTrashed ? Service::withTrashed() : Service::query();
+
+        return $query->with(['inventoryItems' => function ($q) {
+            $q->select(
+                'inventory_items.id',
+                'inventory_items.name',
+                'inventory_items.form',
+                'inventory_items.stock',
+                'inventory_items.roll_width',
+                'inventory_items.roll_width_unit'
+            );
+        }])->get();
     }
 
     /**
      * Validate incoming order creation or update payload.
      */
-    private function validateOrderRequest(Request $request, bool $isUpdate = false): array
+    private function validateOrderRequest(Request $request, bool $isUpdate = false, ?Order $order = null): array
     {
         $rules = [
             'customer_id' => 'required|exists:customers,id',
@@ -401,6 +496,7 @@ class OrderController extends Controller
             'order_notes' => 'nullable|string',
             'items' => 'required|array|min:1',
             'items.*.service_id' => 'nullable|exists:services,id',
+            'items.*.selected_inventory_item_id' => 'nullable|integer|exists:inventory_items,id',
             'items.*.description' => 'nullable|string|max:255',
             'items.*.quantity' => 'required|numeric|min:0.1',
             'items.*.unit_price' => 'required|numeric|min:0',
@@ -429,7 +525,101 @@ class OrderController extends Controller
             $rules['items.*.id'] = 'nullable|exists:order_items,id';
         }
 
-        return $request->validate($rules);
+        $validated = $request->validate($rules);
+
+        return $this->validateAndNormalizeSelectedMaterials($validated, $order);
+    }
+
+    /**
+     * Validate selectable roll/material choices against each line item's service pool
+     * while preserving legacy already-deducted orders when untouched.
+     */
+    private function validateAndNormalizeSelectedMaterials(array $validated, ?Order $order = null): array
+    {
+        $serviceIds = collect($validated['items'])
+            ->pluck('service_id')
+            ->filter()
+            ->map(fn ($id) => (int) $id)
+            ->unique()
+            ->values()
+            ->all();
+
+        $servicesById = ! empty($serviceIds)
+            ? Service::withTrashed()
+                ->whereIn('id', $serviceIds)
+                ->with(['inventoryItems' => function ($q) {
+                    $q->select('inventory_items.id');
+                }])
+                ->get()
+                ->keyBy('id')
+            : collect();
+
+        $existingItemsById = $order
+            ? $order->items()->get()->keyBy('id')
+            : collect();
+
+        $isDeductionStatus = in_array($validated['status'], Order::INVENTORY_DEDUCTION_STATUSES, true);
+        $errors = [];
+
+        foreach ($validated['items'] as $idx => $item) {
+            $serviceId = ! empty($item['service_id']) ? (int) $item['service_id'] : null;
+            $selectedId = isset($item['selected_inventory_item_id']) && $item['selected_inventory_item_id'] !== ''
+                ? (int) $item['selected_inventory_item_id']
+                : null;
+
+            $service = $serviceId ? $servicesById->get($serviceId) : null;
+            $selectableIds = $service
+                ? $service->inventoryItems
+                    ->filter(fn ($material) => (bool) ($material->pivot->is_selectable ?? false))
+                    ->pluck('id')
+                    ->map(fn ($id) => (int) $id)
+                    ->values()
+                    ->all()
+                : [];
+
+            if (empty($selectableIds)) {
+                $validated['items'][$idx]['selected_inventory_item_id'] = null;
+
+                continue;
+            }
+
+            $existingItem = ! empty($item['id']) ? $existingItemsById->get((int) $item['id']) : null;
+            $specsChanged = $existingItem && (
+                (int) ($existingItem->service_id ?? 0) !== (int) ($serviceId ?? 0) ||
+                (int) ($existingItem->selected_inventory_item_id ?? 0) !== (int) ($selectedId ?? 0) ||
+                (float) $existingItem->quantity !== (float) $item['quantity'] ||
+                (float) ($existingItem->width ?? 0) !== (float) ($item['width'] ?? 0) ||
+                (float) ($existingItem->height ?? 0) !== (float) ($item['height'] ?? 0)
+            );
+
+            $willSyncThisItem = ! $order
+                || ! $order->inventory_deducted
+                || ! $existingItem
+                || ! empty($item['sync_inventory'])
+                || ($specsChanged && $existingItem->inventory_deductions !== null);
+
+            if ($selectedId !== null && ! in_array($selectedId, $selectableIds, true)) {
+                $isUnchangedLegacy = $existingItem
+                    && (int) ($existingItem->selected_inventory_item_id ?? 0) === $selectedId
+                    && ! $willSyncThisItem;
+
+                if (! $isUnchangedLegacy) {
+                    $errors["items.{$idx}.selected_inventory_item_id"] = 'The selected material/roll is not valid for this service.';
+                }
+            }
+
+            if ($selectedId === null && $isDeductionStatus && $willSyncThisItem) {
+                $errors["items.{$idx}.selected_inventory_item_id"] = 'Please select a roll/material size for this service before moving the order to production.';
+            }
+
+            $validated['items'][$idx]['selected_inventory_item_id'] = $selectedId;
+        }
+
+        if (! empty($errors)) {
+            throw ValidationException::withMessages($errors);
+        }
+
+        return $validated;
     }
 
     /**
@@ -489,11 +679,56 @@ class OrderController extends Controller
         ];
     }
 
-    public function destroy(Order $order)
+    public function destroy(Request $request, Order $order)
     {
-        $order->restoreInventory();
-        $order->delete();
+        abort_unless($request->user()?->isAdmin(), 403, 'Unauthorized access. Admins only.');
 
-        return redirect()->back(fallback: route('orders.index'))->with('success', 'Order deleted successfully.');
+        $validated = $request->validate([
+            'deletion_reason' => ['nullable', 'string', 'max:500'],
+        ]);
+
+        $reason = isset($validated['deletion_reason']) && trim($validated['deletion_reason']) !== ''
+            ? trim($validated['deletion_reason'])
+            : null;
+
+        DB::transaction(function () use ($order, $request, $reason) {
+            $snapshot = $this->auditService->captureState($order);
+            $order->restoreInventory();
+            $order->deleted_by = $request->user()->id;
+            $order->updated_by = $request->user()->id;
+            $order->deletion_reason = $reason;
+            $order->save();
+            $order->delete();
+
+            $this->auditService->logDeleted($order, $snapshot, $request->user(), $reason, $request);
+        });
+
+        return redirect()->back(fallback: route('orders.index'))->with('success', 'Order deleted and archived.');
+    }
+
+    public function restore(Request $request, Order $order)
+    {
+        abort_unless($request->user()?->isAdmin(), 403, 'Unauthorized access. Admins only.');
+
+        if (! $order->trashed()) {
+            return redirect()->back(fallback: route('orders.index'))->with('error', 'Order is not deleted.');
+        }
+
+        DB::transaction(function () use ($order, $request) {
+            $order->restore();
+            $order->deleted_by = null;
+            $order->deletion_reason = null;
+            $order->updated_by = $request->user()->id;
+            $order->save();
+
+            if (in_array($order->status, Order::INVENTORY_DEDUCTION_STATUSES, true)) {
+                $order->syncInventory();
+            }
+
+            $snapshot = $this->auditService->captureState($order->fresh());
+            $this->auditService->logRestored($order->fresh(), $snapshot, $request->user(), $request);
+        });
+
+        return redirect()->back(fallback: route('orders.index'))->with('success', 'Order restored successfully.');
     }
 }

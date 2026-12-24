@@ -4,6 +4,7 @@ import { Head, useForm } from '@inertiajs/react';
 import { useEffect, useState, useMemo } from 'react';
 import RollCalculatorModal from '@/Components/RollCalculatorModal';
 import SearchableSelect from '@/Components/SearchableSelect';
+import { isSelectableFlag } from '@/utils/rollSelection';
 
 export default function Edit({ auth, service, inventory_items, equipment }) {
     const [showRollCalc, setShowRollCalc] = useState(false);
@@ -14,7 +15,11 @@ export default function Edit({ auth, service, inventory_items, equipment }) {
         price: service.price || '0', 
         duration: service.duration ? service.duration.substring(0, 5) : '00:00', 
         profit_margin: service.profit_margin || '',
-        inventory: service.inventory_items?.map(i => ({ id: i.id, quantity: i.pivot.quantity })) || [],
+        inventory: service.inventory_items?.map(i => ({
+            id: i.id,
+            quantity: i.pivot.quantity,
+            is_selectable: isSelectableFlag(i.pivot?.is_selectable),
+        })) || [],
         equipment: service.equipment?.map(e => ({ id: e.id, hours_used: e.pivot.hours_used })) || [],
         labor: service.labor?.map(l => ({ 
             worker_type: l.worker_type || 'employee', 
@@ -25,26 +30,34 @@ export default function Edit({ auth, service, inventory_items, equipment }) {
         })) || [],
     });
 
-    const inventoryOptions = useMemo(() => 
-        inventory_items.map(i => ({
-            id: i.id,
-            name: `${i.name} (Stock: ${i.stock} ${i.form})`
-        })), [inventory_items]);
+    const inventoryOptions = useMemo(() =>
+        inventory_items.map(i => {
+            const rawWidth = parseFloat(i.roll_width);
+            const widthLabel = Number.isFinite(rawWidth) && rawWidth > 0 ? ` [${rawWidth}${i.roll_width_unit || 'ft'}]` : '';
+            const formSuffix = i.form ? ` ${i.form}` : '';
+            return {
+                id: i.id,
+                name: `${i.name}${widthLabel} (Stock: ${i.stock}${formSuffix})`
+            };
+        }), [inventory_items]);
+
+    const selectableCount = useMemo(
+        () => data.inventory.filter(item => Boolean(item.is_selectable)).length,
+        [data.inventory]
+    );
 
     const addInventory = () => {
-        setData('inventory', [...data.inventory, { id: '', quantity: 1 }]);
+        setData('inventory', [...data.inventory, { id: '', quantity: 1, is_selectable: true }]);
     };
 
     const removeInventory = (index) => {
-        const list = [...data.inventory];
-        list.splice(index, 1);
-        setData('inventory', list);
+        setData('inventory', data.inventory.filter((_, i) => i !== index));
     };
 
     const updateInventory = (index, field, value) => {
-        const list = [...data.inventory];
-        list[index][field] = value;
-        setData('inventory', list);
+        setData('inventory', data.inventory.map((item, i) => (
+            i === index ? { ...item, [field]: value } : item
+        )));
     };
 
     const addEquipment = () => {
@@ -228,31 +241,80 @@ export default function Edit({ auth, service, inventory_items, equipment }) {
 
                         {/* Materials / Inventory */}
                         <div className="bg-white dark:bg-gray-800 overflow-visible shadow-sm sm:rounded-lg p-6">
-                            <div className="flex justify-between items-center mb-4 border-b pb-2 dark:border-gray-700">
-                                <h3 className="text-lg font-medium text-gray-900 dark:text-gray-100">Materials (Inventory)</h3>
-                                <button type="button" onClick={addInventory} className="text-xs px-3 py-1 bg-indigo-600 text-white rounded hover:bg-indigo-700 transition">+ Add Material</button>
+                            <div className="flex flex-wrap justify-between items-start gap-3 mb-4 border-b pb-3 dark:border-gray-700">
+                                <div>
+                                    <div className="flex flex-wrap items-center gap-2">
+                                        <h3 className="text-lg font-medium text-gray-900 dark:text-gray-100">Materials (Inventory)</h3>
+                                        {selectableCount > 0 && (
+                                            <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-semibold bg-indigo-100 text-indigo-800 dark:bg-indigo-900/50 dark:text-indigo-300">
+                                                {selectableCount} Choose on Order
+                                            </span>
+                                        )}
+                                    </div>
+                                    <p className="text-xs text-gray-500 dark:text-gray-400 mt-1">
+                                        Use <span className="font-semibold">Always Deduct</span> for consumables used on every job (e.g., ink, eyelets). Use <span className="font-semibold">Choose on Order</span> for roll sizes where staff pick one option per order line item.
+                                    </p>
+                                </div>
+                                <button type="button" onClick={addInventory} className="text-xs px-3 py-1.5 bg-indigo-600 text-white rounded hover:bg-indigo-700 transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 shrink-0">+ Add Material</button>
                             </div>
                             <div className="space-y-4">
-                                {data.inventory.map((item, index) => (
-                                    <div key={index} className="flex items-end gap-4 bg-gray-50 dark:bg-gray-900/50 p-3 rounded-lg border border-gray-100 dark:border-gray-700">
-                                        <div className="flex-1">
-                                            <label className="block text-xs font-semibold text-gray-500 uppercase mb-1">Material</label>
-                                            <SearchableSelect 
-                                                options={inventoryOptions} 
-                                                value={item.id} 
-                                                onChange={val => updateInventory(index, 'id', val)} 
-                                                placeholder="-- Select Material --"
-                                            />
+                                {data.inventory.map((item, index) => {
+                                    const materialError = errors[`inventory.${index}.id`];
+                                    const qtyError = errors[`inventory.${index}.quantity`];
+                                    return (
+                                        <div key={index} className="grid grid-cols-1 md:grid-cols-12 items-end gap-3 bg-gray-50 dark:bg-gray-900/50 p-3 rounded-lg border border-gray-100 dark:border-gray-700">
+                                            <div className="md:col-span-5">
+                                                <label htmlFor={`service-material-${index}`} className="block text-xs font-semibold text-gray-500 dark:text-gray-400 uppercase mb-1">Material</label>
+                                                <SearchableSelect
+                                                    id={`service-material-${index}`}
+                                                    options={inventoryOptions}
+                                                    value={item.id}
+                                                    onChange={val => updateInventory(index, 'id', val)}
+                                                    placeholder="-- Select Material --"
+                                                    ariaInvalid={materialError ? 'true' : 'false'}
+                                                    ariaDescribedBy={materialError ? `service-material-error-${index}` : undefined}
+                                                />
+                                                {materialError && (
+                                                    <p id={`service-material-error-${index}`} role="alert" className="text-red-500 mt-1 text-xs">{materialError}</p>
+                                                )}
+                                            </div>
+                                            <div className="md:col-span-4">
+                                                <label htmlFor={`service-material-mode-${index}`} className="block text-xs font-semibold text-gray-500 dark:text-gray-400 uppercase mb-1">Deduction Mode</label>
+                                                <select
+                                                    id={`service-material-mode-${index}`}
+                                                    value={item.is_selectable ? 'selectable' : 'fixed'}
+                                                    onChange={e => updateInventory(index, 'is_selectable', e.target.value === 'selectable')}
+                                                    className="mt-1 block w-full rounded-md border-gray-300 shadow-sm dark:bg-gray-900 dark:border-gray-700 dark:text-gray-300 text-sm focus:border-indigo-500 focus:ring-indigo-500"
+                                                >
+                                                    <option value="selectable">Choose on Order</option>
+                                                    <option value="fixed">Always Deduct</option>
+                                                </select>
+                                            </div>
+                                            <div className="md:col-span-2">
+                                                <label htmlFor={`service-material-qty-${index}`} className="block text-xs font-semibold text-gray-500 dark:text-gray-400 uppercase mb-1">Qty Needed</label>
+                                                <input
+                                                    id={`service-material-qty-${index}`}
+                                                    type="number"
+                                                    step="0.01"
+                                                    min="0"
+                                                    value={item.quantity}
+                                                    onChange={e => updateInventory(index, 'quantity', e.target.value)}
+                                                    aria-invalid={qtyError ? 'true' : 'false'}
+                                                    aria-describedby={qtyError ? `service-material-qty-error-${index}` : undefined}
+                                                    className="mt-1 block w-full rounded-md border-gray-300 shadow-sm dark:bg-gray-900 dark:border-gray-700 dark:text-gray-300 text-sm focus:border-indigo-500 focus:ring-indigo-500"
+                                                />
+                                                {qtyError && (
+                                                    <p id={`service-material-qty-error-${index}`} role="alert" className="text-red-500 mt-1 text-xs">{qtyError}</p>
+                                                )}
+                                            </div>
+                                            <div className="md:col-span-1 flex justify-end">
+                                                <button type="button" onClick={() => removeInventory(index)} aria-label="Remove material" className="text-red-500 p-2 hover:bg-red-50 dark:hover:bg-red-900/20 rounded transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-500">
+                                                    <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16" /></svg>
+                                                </button>
+                                            </div>
                                         </div>
-                                        <div className="w-32">
-                                            <label className="block text-xs font-semibold text-gray-500 uppercase mb-1">Qty Needed</label>
-                                            <input type="number" step="0.01" value={item.quantity} onChange={e => updateInventory(index, 'quantity', e.target.value)} className="block w-full rounded-md border-gray-300 shadow-sm dark:bg-gray-900 dark:text-gray-300 text-sm" />
-                                        </div>
-                                        <button type="button" onClick={() => removeInventory(index)} className="text-red-500 p-2 hover:bg-red-50 dark:hover:bg-red-900/20 rounded transition">
-                                            <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16" /></svg>
-                                        </button>
-                                    </div>
-                                ))}
+                                    );
+                                })}
                                 {data.inventory.length === 0 && <div className="text-sm text-gray-500 italic">No materials linked to this service.</div>}
                             </div>
                         </div>

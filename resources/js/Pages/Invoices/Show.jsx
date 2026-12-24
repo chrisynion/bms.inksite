@@ -2,7 +2,13 @@ import AuthenticatedLayout from '@/Layouts/AuthenticatedLayout';
 import { Head, Link, useForm, router } from '@inertiajs/react';
 import { useState } from 'react';
 
-export default function Show({ auth, invoice }) {
+export default function Show({
+    auth,
+    invoice,
+    can_delete_invoices = false,
+    can_edit_order = true,
+}) {
+    const canDelete = Boolean(can_delete_invoices);
     const { order } = invoice;
     const payments = order.payments || [];
     const { customer } = order;
@@ -149,21 +155,23 @@ export default function Show({ auth, invoice }) {
 
                         {amountDue > 0 && (
                             <Link href={route('orders.edit', order.id)} className="w-full bg-indigo-600 text-white font-medium py-2 rounded-lg hover:bg-indigo-700 transition flex justify-center text-sm">
-                                Manage Payments on Order
+                                {can_edit_order ? 'Manage Payments on Order' : 'View Linked Order'}
                             </Link>
                         )}
                         <button onClick={() => window.print()} className="w-full mt-3 border border-gray-300 text-gray-700 dark:text-gray-300 dark:border-gray-600 font-medium py-2 rounded-lg hover:bg-gray-50 dark:hover:bg-gray-700 transition">
                             Print Invoice
                         </button>
-                        <Link 
-                            href={route('invoices.destroy', invoice.id)} 
-                            method="delete" 
-                            as="button" 
-                            onBefore={() => confirm('Are you sure you want to delete this invoice? This will also remove any related payment records.')}
-                            className="w-full mt-3 border border-red-200 text-red-600 dark:text-red-400 dark:border-red-900 font-medium py-2 rounded-lg hover:bg-red-50 dark:hover:bg-red-900/20 transition"
-                        >
-                            Delete Invoice
-                        </Link>
+                        {canDelete && (
+                            <Link 
+                                href={route('invoices.destroy', invoice.id)} 
+                                method="delete" 
+                                as="button" 
+                                onBefore={() => confirm('Are you sure you want to delete this invoice? This will also remove any related payment records.')}
+                                className="w-full mt-3 border border-red-200 text-red-600 dark:text-red-400 dark:border-red-900 font-medium py-2 rounded-lg hover:bg-red-50 dark:hover:bg-red-900/20 transition"
+                            >
+                                Delete Invoice
+                            </Link>
+                        )}
                     </div>
 
 
